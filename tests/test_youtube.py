@@ -58,6 +58,7 @@ class RefusedPage(unittest.TestCase):
         err = urllib.error.HTTPError("u", code, "x", {}, io.BytesIO())
         core._youtube_ids.clear()
         with tempfile.TemporaryDirectory() as d, mock.patch.object(core, "fetch", side_effect=err), \
+                mock.patch.object(core, "archived_page", return_value=None), \
                 mock.patch.object(y, "search", return_value=[("v1", True), ("v2", True)]), \
                 mock.patch.object(core.Job, "run_ytdlp", side_effect=results) as run:
             job = core.Job("https://www.npr.org/2010/08/30/1/ana-tijoux-tiny-desk-concert",
@@ -79,6 +80,62 @@ class RefusedPage(unittest.TestCase):
         err, n = self.run_job(500, [])
         self.assertIsInstance(err, urllib.error.HTTPError)
         self.assertEqual(n, 0)
+
+
+class SharedLists(unittest.TestCase):
+    URL = "https://www.npr.org/2015/07/21/424643608/kate-tempest-tiny-desk-concert"
+
+    def lookup(self, entry, exists=True):
+        with mock.patch.dict(core._shared, {"media.json": {self.URL: entry}, "artists.json": {}}), \
+                mock.patch.object(core, "media_exists", return_value=exists):
+            return core.listed_media(self.URL, core.FORMAT_BY_KEY["audio"])
+
+    def test_backfill_entry_is_understood_by_the_app(self):
+        sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))
+        import backfill_media as b
+        got = b.look_up(self.URL, ask=lambda u: Archive.PAGE.replace("\\\\", "\\"))
+        self.assertEqual(self.lookup(got)[1]["file"], "https://ondemand.npr.org/a-n-2000.mp4")
+        self.assertIsNone(self.lookup(got, exists=False))
+        self.assertEqual(b.look_up(self.URL, ask=lambda u: ""), {})
+
+    def test_other_hosts_are_refused(self):
+        self.assertIsNone(self.lookup({"title": "x", "file": "https://example.com/a.mp4", "kind": "mp4", "duration": 1}))
+        self.assertIsNone(self.lookup({"title": "x", "jw": "../../x"}))
+        self.assertIsNone(self.lookup({"title": "x"}))
+
+    def test_genres(self):
+        with mock.patch.dict(core._shared, {"artists.json": {"FKJ": {"genres": ["neo soul"]}, "Eve": {"status": "ambiguous"}}}):
+            self.assertEqual(core.genres("FKJ (Home) Concert"), {"genres": ["Neo Soul"]})
+            self.assertEqual(core.genres("Eve"), {})
+
+
+class Archive(unittest.TestCase):
+    PAGE = ('<meta property="og:title" content="Kate Tempest: Tiny Desk Concert">'
+            '"duration":751,"file":"https:\\/\\/ondemand.npr.org\\/a-n-2000.mp4"')
+
+    def find(self, answers, exists=True):
+        core._archived.clear()
+        self.waits = []
+        with mock.patch.object(core, "fetch", side_effect=answers), \
+                mock.patch.object(core, "media_exists", return_value=exists):
+            return core.archived_page("https://www.npr.org/x", core.FORMAT_BY_KEY["audio"], sleep=self.waits.append)
+
+    @staticmethod
+    def error(code):
+        return urllib.error.HTTPError("u", code, "x", {}, io.BytesIO())
+
+    def test_original_file(self):
+        self.assertEqual(self.find([self.PAGE])[1]["file"], "https://ondemand.npr.org/a-n-2000.mp4")
+
+    def test_waits_when_busy_instead_of_giving_up(self):
+        got = self.find([self.error(429), ConnectionRefusedError(), self.PAGE])
+        self.assertTrue(got)
+        self.assertEqual(self.waits, [15, 30])
+
+    def test_gives_up(self):
+        self.assertIsNone(self.find([self.error(503)] * 4))
+        self.assertIsNone(self.find([self.error(404), "no player"]))
+        self.assertIsNone(self.find([self.PAGE, self.PAGE], exists=False))
 
 
 class Details(unittest.TestCase):

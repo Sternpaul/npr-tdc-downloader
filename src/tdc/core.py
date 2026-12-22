@@ -8,7 +8,8 @@ NPR pages embed a JW Player video. JW Player's media API exposes a
 ~112 kbps audio. This app copies the original streams without re-encoding,
 then tags the file (artist, title, date, cover). Pages without a JW Player
 video fall back to yt-dlp, and pages NPR refuses to show to apps (most from
-before mid-2024) to the same concert on NPR Music's YouTube channel.
+before mid-2024) to the Internet Archive's copy of the page, which still leads to
+NPR's original file, and last to NPR Music's YouTube channel.
 """
 from __future__ import annotations
 
@@ -246,7 +247,7 @@ def write_tags(path, meta, log, video=False):
             values = {"artist": meta.get("artist"), "title": meta.get("title"), "date": meta.get("date"),
                       "album": ALBUM}
             if hasattr(f.tags, "vendor"):  # Opus / Ogg: any field name is allowed
-                values.update(albumartist=meta.get("artist"), genre="Live", organization="NPR",
+                values.update(albumartist=meta.get("artist"), genre=meta.get("genres") or "Live", organization="NPR",
                               description=about_text(meta), comment=meta.get("url"), performer=performers(meta))
                 cover = fetch_cover(meta, log)
                 if cover:
@@ -265,12 +266,12 @@ def write_tags(path, meta, log, video=False):
         tags = {
             "\xa9nam": meta.get("title"), "\xa9ART": meta.get("artist"),
             "aART": meta.get("artist"), "\xa9alb": ALBUM, "\xa9day": meta.get("date"),
-            "\xa9gen": "Live", "cprt": "NPR", "\xa9pub": "NPR", "\xa9cmt": meta.get("url"),
+            "\xa9gen": meta.get("genres") or "Live", "cprt": "NPR", "\xa9pub": "NPR", "\xa9cmt": meta.get("url"),
             "desc": (meta.get("description") or "")[:255], "ldes": about_text(meta),
         }
         for k, v in tags.items():
             if v:
-                f[k] = [v]
+                f[k] = v if isinstance(v, list) else [v]
         if video:
             f["stik"] = [6]  # media kind: music video
         if performers(meta):
@@ -292,7 +293,7 @@ def _tag_mp3(path, meta, log):
     except ID3NoHeaderError:
         tags = ID3()
     frames = [(TIT2, meta.get("title")), (TPE1, meta.get("artist")), (TPE2, meta.get("artist")),
-              (TALB, ALBUM), (TDRC, meta.get("date")), (TCON, "Live"), (TPUB, "NPR")]
+              (TALB, ALBUM), (TDRC, meta.get("date")), (TCON, meta.get("genres") or "Live"), (TPUB, "NPR")]
     for cls, v in frames:
         if v:
             tags.add(cls(encoding=3, text=v))
@@ -317,6 +318,120 @@ def _remove(p):
 
 
 REFUSED = (401, 403, 404, 410)
+ARCHIVE = "https://web.archive.org/web/{year}id_/{url}"  # the page as saved closest to that year
+_archived = {}  # concert link -> (html, source, JW item), for a download after a preview
+
+
+def archived_page(url, fmt, log=lambda m: None, sleep=time.sleep):
+    """Find NPR's own media file through the Internet Archive's copy of a concert page.
+
+    NPR refuses apps on older pages, but still serves the files they link to.
+    Returns (html, source, JW item), or None if there is no copy with a file that still exists.
+    """
+    if url in _archived and not fmt.jw_label:
+        return _archived[url]
+    waits = [15, 30, 60]
+    for year in (2024, 2019):
+        while True:
+            try:
+                html = fetch(ARCHIVE.format(year=year, url=url), timeout=40, tries=1)
+                break
+            except urllib.error.HTTPError as e:
+                if e.code != 429 and e.code < 500:
+                    html = ""
+                    break
+            except (urllib.error.URLError, TimeoutError, ConnectionError):
+                pass
+            if not waits:
+                log("The Internet Archive does not answer.")
+                return None
+            log(f"The Internet Archive is busy – trying again in {waits[0]} seconds …")
+            sleep(waits.pop(0))
+        if not page_title(html):
+            continue
+        try:
+            src, item = resolve(html, fmt)
+            if src and media_exists(src["file"]):
+                if not fmt.jw_label:
+                    _archived[url] = html, src, item
+                return html, src, item
+        except (urllib.error.URLError, TimeoutError, ConnectionError, KeyError, IndexError, ValueError):
+            pass  # the video was removed since the page was saved
+    return None
+
+
+SHARED = "https://raw.githubusercontent.com/Sternpaul/npr-tdc-downloader/main/assets/"
+_shared = {}
+
+
+def shared(name):
+    """A list from this project's GitHub repository (see tools/backfill_*.py); {} if unavailable."""
+    if name not in _shared:
+        try:
+            data = json.loads(fetch(SHARED + name, timeout=20, tries=2))
+            _shared[name] = data if isinstance(data, dict) else {}
+        except urllib.error.HTTPError:
+            _shared[name] = {}  # not published yet
+        except Exception:
+            return {}           # offline: try again next time
+    return _shared[name]
+
+
+def listed_media(url, fmt):
+    """(list entry, source, JW item) if the shared list knows NPR's file and it still exists, else None."""
+    e = shared("media.json").get(url)
+    try:
+        if not e or not isinstance(e["title"], str):
+            return None
+        if "jw" in e:
+            if not re.fullmatch(r"[A-Za-z0-9]{8}", e["jw"]):
+                return None
+            src, item = resolve(f"cdn.jwplayer.com/players/{e['jw']}", fmt)
+        else:
+            src, item = {"file": e["file"], "kind": e["kind"], "duration": float(e["duration"]),
+                         "label": "NPR's own file", "filesize": 0, "passthrough": False, "suffix": ""}, None
+            if not re.match(r"https?://ondemand\.npr\.org/", src["file"]) or src["kind"] not in ("mp4", "mp3"):
+                return None
+        return (e, src, item) if src and media_exists(src["file"]) else None
+    except (OSError, KeyError, IndexError, TypeError, ValueError):
+        return None
+
+
+GOOD_KBPS = 180  # clearly more than YouTube's ~130
+
+
+def better_audio(saved, media):
+    """Links of concerts saved with YouTube's sound although NPR's own file is clearly better.
+
+    `saved` is History.data, `media` the shared list. Only YouTube audio is stored as Opus.
+    """
+    out = set()
+    for url, files in saved.items():
+        path, e = files.get("audio") or "", media.get(url) or {}
+        if path.lower().endswith(".opus") and (e.get("kbps") or 0) >= GOOD_KBPS and os.path.exists(path):
+            out.add(url)
+    return out
+
+
+def listed_meta(entry, url, concert, item):
+    artist, title = split_artist(entry["title"])
+    cover = collect_meta("", url, entry["title"], item)["cover"] or entry.get("cover")
+    return {"artist": artist, "title": title, "date": (concert or {}).get("date"), "url": url, "cover": cover,
+            "description": (concert or {}).get("teaser"), "setlist": entry.get("setlist") or [],
+            "musicians": entry.get("musicians") or []}
+
+
+def genres(artist):
+    """Genres from MusicBrainz, if known: {"genres": [...]}, else {}."""
+    name = re.sub(r"\s*\(home\) concert$", "", artist or "", flags=re.I).strip()
+    found = (shared("artists.json").get(name) or {}).get("genres")
+    return {"genres": [g.title() for g in found]} if found else {}
+
+
+def media_exists(url):
+    req = urllib.request.Request(url, headers={**UA, "Range": "bytes=0-0"})
+    with urllib.request.urlopen(req, timeout=30) as r:
+        return r.status in (200, 206)
 _youtube_ids = {}  # concert link -> video found earlier (preview, then download)
 
 
@@ -384,7 +499,15 @@ def preview_source(url, concert):
     except urllib.error.HTTPError as e:
         if e.code not in REFUSED:
             raise
-        html = ""
+        audio = FORMAT_BY_KEY["audio"]
+        found = listed_media(url, audio)
+        if found:
+            html = f"cdn.jwplayer.com/players/{found[0]['jw']}" if "jw" in found[0] else ""
+            if not html:
+                return found[1]
+        else:
+            found = archived_page(url, audio, sleep=lambda s: time.sleep(min(s, 5)))
+            html = found[0] if found else ""
     mid = jw_media_id(html)
     if mid:
         item = jw_item(mid)
@@ -434,17 +557,35 @@ class Job:
     def resolve(self, html):
         return resolve(html, self.fmt)
 
+    def _sleep(self, seconds):
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            if self.cancelled:
+                raise Cancelled()
+            time.sleep(0.2)
+
     def run(self):
         self.log("Reading the NPR page …")
+        entry = None
         try:
             html = fetch(self.url)
         except urllib.error.HTTPError as e:
             if e.code not in REFUSED:
                 raise
             self.log(f"NPR's website does not let apps open this page (HTTP {e.code}) – "
-                     "looking for the concert on NPR Music's YouTube channel …")
-            return self.run_youtube()
-        src, item = self.resolve(html)
+                     "looking for the original file …")
+            found = listed_media(self.url, self.fmt)
+            if found:
+                entry = found[0]
+            else:
+                found = archived_page(self.url, self.fmt, self.log, self._sleep)
+            if not found or (self.fmt.video and found[1]["kind"] == "mp3"):
+                self.log("NPR's own file was not found – using NPR Music's YouTube channel "
+                         "(lower sound quality) …")
+                return self.run_youtube()
+            html, src, item = "" if entry else found[0], *found[1:]
+        else:
+            src, item = self.resolve(html)
         if src and src["kind"] == "mp3" and self.fmt.video:
             yt = youtube_url(html)
             if yt:
@@ -457,9 +598,10 @@ class Job:
             self.log("No NPR player on this page – trying the fallback (yt-dlp) …")
             return self.run_ytdlp(html, yt or self.url)
 
-        full_title = page_title(html) or (item or {}).get("title") or "Tiny Desk Concert"
+        full_title = (entry or {}).get("title") or page_title(html) or (item or {}).get("title") or "Tiny Desk Concert"
         try:
-            meta = collect_meta(html, self.url, full_title, item)
+            meta = (listed_meta(entry, self.url, self.concert, item) if entry
+                    else collect_meta(html, self.url, full_title, item))
         except Exception as e:
             meta = None
             self.log(f"Note: could not read concert details ({e}).")
@@ -514,6 +656,7 @@ class Job:
         self.progress(100, None)
         if meta:
             self.log("Adding artist, title, date and cover …")
+            meta.update(genres((self.concert or {}).get("artist") or meta.get("artist")))
             write_tags(out, meta, self.log, video=self.fmt.video)
         return out
 
@@ -632,6 +775,7 @@ class Job:
                     meta = collect_meta(html, self.url, page_title(html) or info.get("title", ""), None)
                     for k, v in parse_details(info.get("description") or "").items():
                         meta[k] = meta.get(k) or v
+                meta.update(genres((self.concert or {}).get("artist") or meta.get("artist")))
                 write_tags(path, meta, self.log, video=self.fmt.video)
             except Exception as e:
                 self.log(f"Note: the file is fine, but tags could not be added ({e}).")

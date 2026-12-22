@@ -94,6 +94,19 @@ class Updater(unittest.TestCase):
             self.assertEqual(exe.read_bytes(), b"old")
 
 
+class BetterSound(unittest.TestCase):
+    def test_only_clearly_better_and_still_there(self):
+        with tempfile.TemporaryDirectory() as d:
+            opus, m4a = Path(d, "a.opus"), Path(d, "b.m4a")
+            opus.touch()
+            m4a.touch()
+            saved = {"good": {"audio": str(opus)}, "same": {"audio": str(opus)}, "unknown": {"audio": str(opus)},
+                     "original": {"audio": str(m4a)}, "deleted": {"audio": str(Path(d, "gone.opus"))},
+                     "video": {"video": str(opus)}}
+            media = {k: {"kbps": 317} for k in saved} | {"same": {"kbps": 129}, "unknown": {"kbps": None}}
+            self.assertEqual(core.better_audio(saved, media), {"good"})
+
+
 class UnpackFfmpeg(unittest.TestCase):
     def test_once_repair_and_clean_up(self):
         data = b"ffmpeg" * 100

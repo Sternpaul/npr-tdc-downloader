@@ -103,13 +103,17 @@ NPR-TDC-Downloader.exe "https://www.npr.org/2026/11/02/g-s1-148929/jungle-tiny-d
 ### Older concerts
 
 NPR's website refuses to show most concert pages from before mid-2024 to apps (HTTP 403). For those,
-the app looks for the concert on [NPR Music's YouTube channel](https://www.youtube.com/@nprmusic) and
-downloads it with [yt-dlp](https://github.com/yt-dlp/yt-dlp): best audio about 130 kbps (`.opus`), best
-video up to 1080p. It only accepts a video if the artist's name and the upload date fit the concert;
+the app reads the [Internet Archive](https://web.archive.org/)'s copy of the page. It names NPR's own media
+file, which is still available, so you get the quality in the table below. If the Archive is busy, the
+app waits up to about two minutes.
+
+Only if that file cannot be found, the app uses [NPR Music's YouTube channel](https://www.youtube.com/@nprmusic)
+through [yt-dlp](https://github.com/yt-dlp/yt-dlp): best audio about 130 kbps (`.opus`), best video up to
+1080p. It only accepts a video if the artist's name and the upload date fit the concert;
 otherwise it says so and downloads nothing. After many downloads YouTube may refuse for a while; the
 queue then pauses itself.
 
-Where NPR does show the page, it has different files depending on its age. NPR's pages changed over the years, so the app picks the best source a page has:
+NPR has different files depending on the age of the concert. NPR's pages changed over the years, so the app picks the best source a page has:
 
 | Era (roughly, from sampling the archive) | What NPR has | Best audio | Best video |
 |---|---|---|---|

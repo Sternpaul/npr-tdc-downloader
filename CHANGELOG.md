@@ -3,6 +3,18 @@
 The section of a version becomes the "What's new" text of its GitHub release
 (see `tools/release_notes.py`). Add it before pushing the tag.
 
+## 2.1.0
+
+- **Older concerts in NPR's own quality again.** NPR blocks apps on its older pages, but not the files
+  behind them. The app now finds those files through the Internet Archive's copies of the pages. Sound
+  is often about 320 kbps, compared to about 130 kbps from YouTube.
+- YouTube is only used if NPR's own file cannot be found. The log tells you which source was used.
+- The locations of these files and the genres of all artists (from MusicBrainz) are being collected on
+  GitHub over the next days. The app uses them as soon as they are there, without an update: older
+  concerts then start faster, and new downloads get a real genre instead of "Live".
+- Already saved an older concert from YouTube? If NPR's own file sounds clearly better, the app marks the
+  concert with ↑ in the Saved column and offers **Get better sound**. Your old file is kept.
+
 ## 2.0.0
 
 **New**

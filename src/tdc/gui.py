@@ -61,6 +61,7 @@ class App:
         self.listen_id = 0
         self.dragging = False
         self.release = None
+        self.better = set()             # saved concerts with better sound available
         self.closed = False
         self.cat_busy = False
         self.sort = ("date", True)
@@ -94,6 +95,9 @@ class App:
     def _start_background_work(self):
         # full scan if there is no list yet; otherwise a quick check for new concerts
         self.refresh_catalogue(quiet=bool(self.catalogue.items))
+        if any((f.get("audio") or "").lower().endswith(".opus") for f in self.history.data.values()):
+            self._in_background(lambda: core.better_audio(dict(self.history.data), core.shared("media.json")),
+                                self._better_found, lambda e: None)
         updater.clean_up()
         self._in_background(ffmpeg, lambda p: None, lambda e: self.log(f"Problem with FFmpeg: {e}"))
         self._in_background(updater.check, self._update_found, lambda e: None)
@@ -269,6 +273,7 @@ class App:
                                     command=lambda: self.enqueue_selected("video"))
         self.btn_video.pack(side="left", padx=8)
         ttk.Button(act, text="Listen", command=self.listen).pack(side="left")
+        self.better_btn = ttk.Button(act, command=self.get_better)  # shown if there is something to get
         self.cat_status = tk.StringVar(value="")
         ttk.Label(act, textvariable=self.cat_status, style="Sub.TLabel").pack(side="right")
 
@@ -470,7 +475,8 @@ class App:
     def saved_label(self, url):
         s = self.history.saved(url)
         audio, video = "audio" in s, bool(s & {"video", "video1080", "video720"})
-        return "Audio + Video" if audio and video else "Audio" if audio else "Video" if video else ""
+        text = "Audio + Video" if audio and video else "Audio" if audio else "Video" if video else ""
+        return text + "  ↑" if url in self.better else text
 
     def render_catalogue(self):
         years = sorted({i["date"][:4] for i in self.catalogue.items}, reverse=True)
@@ -515,6 +521,29 @@ class App:
         items = [self.items_by_url[u] for u in sel if u in self.items_by_url]
         items.sort(key=lambda i: i["date"], reverse=True)
         self.enqueue([(i["url"], fmt, i["artist"]) for i in items])
+
+    # ------------------------------------------------------------------ better versions
+    def _better_found(self, urls):
+        self.better = urls
+        if urls:
+            n = len(urls)
+            self.log(f"Better sound available: {n} saved concert{'s' if n != 1 else ''} came from YouTube, and NPR's "
+                     "own file sounds better. They are marked with ↑ in the Saved column. "
+                     "Click “Get better sound” to download them again.")
+            self.render_catalogue()
+        self._better_button()
+
+    def _better_button(self):
+        if self.better:
+            self.better_btn.configure(text=f"Get better sound ({len(self.better)})")
+            self.better_btn.pack(side="left", padx=8)
+        else:
+            self.better_btn.pack_forget()
+
+    def get_better(self):
+        items = [self.items_by_url[u] for u in self.better if u in self.items_by_url]
+        items.sort(key=lambda i: i["date"], reverse=True)
+        self.enqueue([(i["url"], FORMAT_BY_KEY["audio"], i["artist"]) for i in items])
 
     # ------------------------------------------------------------------ preview
     def listen(self):
@@ -730,7 +759,12 @@ class App:
         if status == SAVED:
             self.batch["ok"] += 1
             if path and os.path.isfile(path):
+                old = self.history.data.get(item["url"], {}).get(item["fmt"])
                 self.history.add(item["url"], item["fmt"], path)
+                if item["url"] in self.better and not path.lower().endswith(".opus"):
+                    self.better.discard(item["url"])
+                    self._better_button()
+                    self.log(f"This is the better version. You can delete the old file: {old}")
                 if self.tree.exists(item["url"]):
                     self.tree.set(item["url"], "saved", self.saved_label(item["url"]))
         elif status == FAILED:
