@@ -3,6 +3,7 @@
     python tools/backfill_media.py            # start, or continue where it stopped
     python tools/backfill_media.py --status   # only show how far it is
     python tools/backfill_media.py --export   # write what is there so far to assets/media.json
+    python tools/backfill_media.py --new      # add concerts whose pages NPR does show (run weekly on GitHub)
 
 Reads the Internet Archive's copy of each page, slowly, so that it is not a
 burden. Stop it at any time: every concert is saved right away in
@@ -16,6 +17,7 @@ import subprocess
 import sys
 import time
 import urllib.error
+from concurrent.futures import ThreadPoolExecutor
 
 from backfill_genres import MAX_WAIT, PROGRESS as GENRES, ROOT, only_one, read, write
 from tdc import core  # backfill_genres put src on the path
@@ -78,13 +80,45 @@ def look_up(url, ask=ask):
     return {}
 
 
+def newer(items, done, fetch=core.fetch, measure=audio_kbps):
+    """Complete `done` with the concerts NPR shows to apps. Returns the links that changed."""
+    def look(url):
+        e = done.get(url)
+        try:
+            e = dict(e) if e else entry(fetch(url))
+        except OSError as err:
+            print(f"  {url}: {type(err).__name__} {err}", flush=True)
+            return url, None
+        if e:
+            e["kbps"] = measure(e)
+        return url, e
+    todo = [i["url"] for i in items if "/g-s1-" in i["url"] and not (done.get(i["url"]) or {}).get("kbps")]
+    changed = []
+    with ThreadPoolExecutor(3) as pool:
+        for url, e in pool.map(look, todo):
+            if e and e != done.get(url):
+                done[url] = e
+                changed.append(url)
+                print(f"{url.rsplit('/', 1)[-1]}: {e.get('kbps')} kbps", flush=True)
+    print(f"{len(changed)} of {len(todo)} newer concerts added")
+    return changed
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--status", action="store_true")
     ap.add_argument("--export", action="store_true")
+    ap.add_argument("--new", action="store_true")
     a = ap.parse_args()
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     items = json.loads((ROOT / "assets" / "catalogue-seed.json").read_text(encoding="utf-8"))["items"]
+    if a.new:
+        if not shutil.which("ffprobe"):
+            sys.exit("ffprobe (part of FFmpeg) is needed to measure the sound quality.")
+        done = read(RESULT)
+        if newer(items, done):
+            write(RESULT, done)
+        return
     items = [i for i in items if "/g-s1-" not in i["url"]]  # NPR shows the newer pages to apps
     done = {**read(RESULT), **read(PROGRESS)}
     todo = [i for i in items if i["url"] not in done]

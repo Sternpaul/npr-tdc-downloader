@@ -107,6 +107,36 @@ class BetterSound(unittest.TestCase):
             self.assertEqual(core.better_audio(saved, media), {"good"})
 
 
+class SoundColumn(unittest.TestCase):
+    def test_label(self):
+        for kbps, text in ((317, "317 kbps"), (1536, "Lossless"), (2304, "Lossless"), (None, ""), ("x", ""), (0, "")):
+            self.assertEqual(core.sound_label({"kbps": kbps}), text)
+        self.assertEqual(core.sound_label(None), "")
+
+
+class NewConcerts(unittest.TestCase):
+    """tools/backfill_media.py --new"""
+
+    def test_adds_only_what_is_missing(self):
+        sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))
+        import backfill_media as b
+        page = ('<meta property="og:title" content="A: Tiny Desk Concert">'
+                '"embedUrl":"https:\\/\\/cdn.jwplayer.com\\/manifests\\/PlKLO4B7.m3u8"')
+        new, known, old, gone = ("https://www.npr.org/2026/1/1/g-s1-1/a", "https://www.npr.org/2026/1/1/g-s1-2/b",
+                                 "https://www.npr.org/2010/1/1/1/c", "https://www.npr.org/2026/1/1/g-s1-3/d")
+
+        def fetch(url):
+            if url == gone:
+                raise OSError("offline")
+            return page
+        done = {known: {"jw": "x", "kbps": 317}}
+        with mock.patch("builtins.print"):
+            changed = b.newer([{"url": u} for u in (new, known, old, gone)], done, fetch, lambda e: 317)
+        self.assertEqual(changed, [new])
+        self.assertEqual((done[new]["jw"], done[new]["kbps"]), ("PlKLO4B7", 317))
+        self.assertEqual(set(done), {new, known})
+
+
 class UnpackFfmpeg(unittest.TestCase):
     def test_once_repair_and_clean_up(self):
         data = b"ffmpeg" * 100

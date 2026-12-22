@@ -401,6 +401,14 @@ def listed_media(url, fmt):
         return None
 
 
+def sound_label(entry):
+    """How good NPR's own sound is, for the catalogue: "317 kbps", "Lossless" or ""."""
+    kbps = (entry or {}).get("kbps")
+    if not isinstance(kbps, (int, float)) or kbps <= 0:
+        return ""
+    return "Lossless" if kbps > 1000 else f"{kbps:.0f} kbps"
+
+
 GOOD_KBPS = 180  # clearly more than YouTube's ~130
 
 

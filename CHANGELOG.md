@@ -5,6 +5,8 @@ The section of a version becomes the "What's new" text of its GitHub release
 
 ## 2.1.1
 
+- **New Sound column in the catalogue:** see how good NPR's own sound is before you download, e.g. "317 kbps",
+  "128 kbps" or "Lossless". Click the heading to sort by it. New concerts are measured every week.
 - **48 more concerts can be saved**, mostly from 2008 to 2010. NPR's originals of these are raw studio files, which the app could
   not save before. You now get their sound as lossless FLAC, and the video as NPR's best normal MP4.
 

@@ -61,6 +61,7 @@ class App:
         self.listen_id = 0
         self.dragging = False
         self.release = None
+        self.media = {}                # shared list: link -> what is known about NPR's file
         self.better = set()             # saved concerts with better sound available
         self.closed = False
         self.cat_busy = False
@@ -95,9 +96,7 @@ class App:
     def _start_background_work(self):
         # full scan if there is no list yet; otherwise a quick check for new concerts
         self.refresh_catalogue(quiet=bool(self.catalogue.items))
-        if any((f.get("audio") or "").lower().endswith(".opus") for f in self.history.data.values()):
-            self._in_background(lambda: core.better_audio(dict(self.history.data), core.shared("media.json")),
-                                self._better_found, lambda e: None)
+        self._in_background(lambda: core.shared("media.json"), self._media_loaded, lambda e: None)
         updater.clean_up()
         self._in_background(ffmpeg, lambda p: None, lambda e: self.log(f"Problem with FFmpeg: {e}"))
         self._in_background(updater.check, self._update_found, lambda e: None)
@@ -245,9 +244,10 @@ class App:
         self.refresh_btn = ttk.Button(bar, text="Refresh", command=self.refresh_catalogue)
         self.refresh_btn.grid(row=0, column=4)
 
-        cols = ("date", "artist", "saved")
+        cols = ("date", "artist", "sound", "saved")
         tv = ttk.Treeview(f, columns=cols, show="headings", selectmode="extended")
-        for c, w, anchor, title in (("date", 110, "w", "Date"), ("artist", 520, "w", "Artist"),
+        for c, w, anchor, title in (("date", 110, "w", "Date"), ("artist", 430, "w", "Artist"),
+                                    ("sound", 90, "center", "Sound"),
                                     ("saved", 140, "center", "Saved")):
             tv.heading(c, text=title, command=lambda c=c: self.sort_by(c))
             tv.column(c, width=w, anchor=anchor, stretch=(c == "artist"))
@@ -466,6 +466,8 @@ class App:
         key, rev = self.sort
         if key == "artist":
             out.sort(key=lambda i: i["artist"].lower(), reverse=rev)
+        elif key == "sound":
+            out.sort(key=lambda i: (self.media.get(i["url"]) or {}).get("kbps") or 0, reverse=rev)
         elif key == "saved":
             out.sort(key=lambda i: self.saved_label(i["url"]), reverse=rev)
         else:
@@ -487,7 +489,8 @@ class App:
         self.items_by_url = {i["url"]: i for i in self.catalogue.items}
         for it in items:
             self.tree.insert("", "end", iid=it["url"],
-                             values=(it["date"], it["artist"], self.saved_label(it["url"])))
+                             values=(it["date"], it["artist"], core.sound_label(self.media.get(it["url"])),
+                                     self.saved_label(it["url"])))
         keep = [u for u in sel if self.tree.exists(u)]
         if keep:
             self.tree.selection_set(keep)
@@ -523,6 +526,12 @@ class App:
         self.enqueue([(i["url"], fmt, i["artist"]) for i in items])
 
     # ------------------------------------------------------------------ better versions
+    def _media_loaded(self, media):
+        self.media = media
+        for url in self.tree.get_children():
+            self.tree.set(url, "sound", core.sound_label(media.get(url)))
+        self._better_found(core.better_audio(self.history.data, media))
+
     def _better_found(self, urls):
         self.better = urls
         if urls:

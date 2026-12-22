@@ -113,7 +113,8 @@ For the other 39, the app looks at the Internet Archive itself and then at
 (audio about 130 kbps, `.opus`). It only accepts a video if the artist's name and the upload date fit the
 concert; otherwise it says so and downloads nothing.
 
-How good the sound is depends on what NPR kept. Measured for every concert in the list:
+How good the sound is depends on what NPR kept. The **Sound** column in the catalogue shows it for each concert
+(measured from the files; new concerts are added weekly). By year:
 
 | Year | Sound of NPR's own file |
 |---|---|
