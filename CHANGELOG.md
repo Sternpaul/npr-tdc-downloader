@@ -3,6 +3,11 @@
 The section of a version becomes the "What's new" text of its GitHub release
 (see `tools/release_notes.py`). Add it before pushing the tag.
 
+## 2.1.1
+
+- **48 more concerts can be saved**, mostly from 2008 to 2010. NPR's originals of these are raw studio files, which the app could
+  not save before. You now get their sound as lossless FLAC, and the video as NPR's best normal MP4.
+
 ## 2.1.0
 
 - **Older concerts in NPR's own quality again.** NPR blocks apps on its older pages, but not the files

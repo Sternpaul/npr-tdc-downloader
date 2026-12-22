@@ -36,6 +36,7 @@ class DownloadLoop(unittest.TestCase):
                 mock.patch.object(m, "fetch", return_value=HTML), \
                 mock.patch.object(m, "jw_item", return_value=ITEM), \
                 mock.patch.object(m, "write_tags"), \
+                mock.patch.object(m, "stream_codecs", return_value=("h264", "aac")), \
                 mock.patch.object(m.Job, "_ffmpeg", fake):
             job = m.Job("https://www.npr.org/x", m.FORMAT_BY_KEY["audio"], d, logs.append,
                         lambda *a: None)
@@ -68,6 +69,36 @@ class DownloadLoop(unittest.TestCase):
         out, files, calls, _ = self.run_job([(1, 0), (0, 1092.5)])
         self.assertEqual(calls, 2)
         self.assertEqual(files, ["Jungle - Tiny Desk Concert.m4a"])
+
+
+class RawOriginals(unittest.TestCase):
+    """A few original uploads are raw studio files with uncompressed sound."""
+    ITEM = {"duration": 10, "sources": [
+        {"label": "720p", "type": "video/mp4", "filesize": 5, "file": "720"},
+        {"label": "1080p", "type": "video/mp4", "filesize": 9, "file": "1080"},
+        {"label": "Passthrough", "filesize": 1000, "file": "orig"}]}
+
+    def use(self, fmt, codecs):
+        fmt = m.FORMAT_BY_KEY[fmt]
+        with mock.patch.object(m, "jw_item", return_value=self.ITEM), \
+                mock.patch.object(m, "stream_codecs", return_value=codecs) as probe:
+            src, item = m.resolve(HTML, fmt)
+            src, ext = m.usable_source(src, item, fmt)
+        return src["file"], src["suffix"] + ext, probe.called
+
+    def test_sound_is_kept_lossless(self):
+        self.assertEqual(self.use("audio", ("prores", "pcm_s24le")), ("orig", ".flac", True))
+
+    def test_video_uses_the_best_normal_version(self):
+        same_name = self.use("video1080", ("", ""))[1]
+        for codecs in (("dvvideo", "pcm_s16le"), ("mpeg2video", "pcm_s16le")):
+            self.assertEqual(self.use("video", codecs), ("1080", same_name, True))
+
+    def test_normal_or_unknown_files_are_left_alone(self):
+        for codecs in (("h264", "aac"), ("", "")):
+            self.assertEqual(self.use("audio", codecs), ("orig", ".m4a", True))
+            self.assertEqual(self.use("video", codecs), ("orig", ".mp4", True))
+        self.assertEqual(self.use("video720", ("", "")), ("720", self.use("video720", ("", ""))[1], False))
 
 
 if __name__ == "__main__":

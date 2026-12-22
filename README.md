@@ -74,7 +74,7 @@ Files are saved next to the `.exe` unless you pick another folder with **Change�
 
 | Format | File | Typical size (20 min) | Notes |
 |---|---|---|---|
-| Audio · original quality | `.m4a` | ~45 MB | best audio; download time ≈ original video |
+| Audio · original quality | `.m4a`, rarely `.flac` | ~45 MB | best audio; download time ≈ original video |
 | Video · original quality | `.mp4` | ~2 GB | the unmodified studio upload |
 | Video · 1080p compressed | `.mp4` | ~500 MB | NPR's web version, 112 kbps audio |
 | Video · 720p compressed | `.mp4` | ~300 MB | NPR's web version, 112 kbps audio |
@@ -102,28 +102,33 @@ NPR-TDC-Downloader.exe "https://www.npr.org/2026/11/02/g-s1-148929/jungle-tiny-d
 
 ### Older concerts
 
-NPR's website refuses to show most concert pages from before mid-2024 to apps (HTTP 403). For those,
-the app reads the [Internet Archive](https://web.archive.org/)'s copy of the page. It names NPR's own media
-file, which is still available, so you get the quality in the table below. If the Archive is busy, the
-app waits up to about two minutes.
+NPR's website refuses to show most concert pages from before mid-2024 to apps (HTTP 403), but the media
+files behind them are still available. Their addresses were collected once from the
+[Internet Archive](https://web.archive.org/)'s copies of the pages and are kept in
+[`assets/media.json`](assets/media.json): **1,538 of 1,577** blocked concerts. The app reads that list from GitHub,
+so these concerts come from NPR's own servers in the best quality NPR has.
 
-Only if that file cannot be found, the app uses [NPR Music's YouTube channel](https://www.youtube.com/@nprmusic)
-through [yt-dlp](https://github.com/yt-dlp/yt-dlp): best audio about 130 kbps (`.opus`), best video up to
-1080p. It only accepts a video if the artist's name and the upload date fit the concert;
-otherwise it says so and downloads nothing. After many downloads YouTube may refuse for a while; the
-queue then pauses itself.
+For the other 39, the app looks at the Internet Archive itself and then at
+[NPR Music's YouTube channel](https://www.youtube.com/@nprmusic) through [yt-dlp](https://github.com/yt-dlp/yt-dlp)
+(audio about 130 kbps, `.opus`). It only accepts a video if the artist's name and the upload date fit the
+concert; otherwise it says so and downloads nothing.
 
-NPR has different files depending on the age of the concert. NPR's pages changed over the years, so the app picks the best source a page has:
+How good the sound is depends on what NPR kept. Measured for every concert in the list:
 
-| Era (roughly, from sampling the archive) | What NPR has | Best audio | Best video |
-|---|---|---|---|
-| 2019 – today, 2009, part of 2008 | JW Player original upload | AAC ~320 kbps (`.m4a`) | original 1080p (`.mp4`) |
-| 2010 – 2017, part of 2008 | NPR's own 720p MP4 | AAC, ~125–320 kbps depending on the concert (`.m4a`) | 720p (`.mp4`) |
-| 2018 | JW Player, mostly without the original upload | AAC from the 1080p version (`.m4a`) | 1080p (`.mp4`) |
-| pages with only an MP3 | MP3 | MP3 as published (`.mp3`) | from YouTube if the page embeds it |
-| pages with only a YouTube embed | YouTube | via [yt-dlp](https://github.com/yt-dlp/yt-dlp) | via yt-dlp |
+| Year | Sound of NPR's own file |
+|---|---|
+| 2008 – 2009 | three quarters lossless or 317 kbps, the rest mostly about 130 kbps |
+| 2010 | a third lossless, the rest about 130 kbps |
+| 2011 – 2014 | almost always about 95 – 130 kbps |
+| 2015 | two thirds 250 kbps or better, the rest about 130 – 190 kbps |
+| 2016 – 2017 | 317 kbps |
+| 2018 | 60 % 317 kbps, the rest about 112 – 130 kbps |
+| 2019 – today | 317 kbps |
 
-Audio and video are always copied as-is (no re-encoding), so the result is exactly what NPR stores.
+48 concerts exist as raw studio files with uncompressed sound. Their audio is saved as lossless `.flac`; for video
+the app takes NPR's largest normal MP4, because most players cannot open the raw file.
+
+In all other cases audio and video are copied as-is (no re-encoding), so the result is exactly what NPR stores.
 
 ### The catalogue
 

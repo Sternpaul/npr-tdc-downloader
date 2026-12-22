@@ -246,7 +246,7 @@ def write_tags(path, meta, log, video=False):
                 f.add_tags()
             values = {"artist": meta.get("artist"), "title": meta.get("title"), "date": meta.get("date"),
                       "album": ALBUM}
-            if hasattr(f.tags, "vendor"):  # Opus / Ogg: any field name is allowed
+            if hasattr(f.tags, "vendor"):  # Opus / Ogg / FLAC: any field name is allowed
                 values.update(albumartist=meta.get("artist"), genre=meta.get("genres") or "Live", organization="NPR",
                               description=about_text(meta), comment=meta.get("url"), performer=performers(meta))
                 cover = fetch_cover(meta, log)
@@ -254,7 +254,11 @@ def write_tags(path, meta, log, video=False):
                     from mutagen.flac import Picture
                     pic = Picture()
                     pic.type, pic.data, pic.mime = 3, *cover
-                    values["metadata_block_picture"] = base64.b64encode(pic.write()).decode("ascii")
+                    if hasattr(f, "add_picture"):  # FLAC
+                        f.clear_pictures()
+                        f.add_picture(pic)
+                    else:
+                        values["metadata_block_picture"] = base64.b64encode(pic.write()).decode("ascii")
             for k, v in values.items():
                 if v:
                     f[k] = v
@@ -491,6 +495,43 @@ def resolve(html, fmt):
     return None, None
 
 
+def stream_codecs(url):
+    """(video codec, audio codec) of a file, "" where unknown. Reads only its header."""
+    try:
+        r = subprocess.run([ffmpeg(), "-hide_banner", "-rw_timeout", "30000000", "-i", url],
+                           capture_output=True, text=True, encoding="utf-8", errors="replace",
+                           timeout=60, creationflags=NO_WINDOW)
+    except (OSError, subprocess.TimeoutExpired):
+        return "", ""
+    found = [re.search(rf"Stream #\S+: {kind}: (\w+)", r.stderr) for kind in ("Video", "Audio")]
+    return tuple(f.group(1) if f else "" for f in found)
+
+
+def usable_source(src, item, fmt, log=lambda m: None):
+    """(source, file ending) that players can open.
+
+    About 50 original uploads are raw camera or studio files with uncompressed sound.
+    Their sound is kept lossless as FLAC; for video, NPR's largest normal MP4 is used.
+    """
+    if src["kind"] == "mp3":
+        return src, ".mp3"
+    normal = ".mp4" if fmt.video else ".m4a"
+    if not src["passthrough"]:
+        return src, normal
+    video, audio = stream_codecs(src["file"])
+    raw = audio.startswith("pcm")
+    if not fmt.video:
+        return src, ".flac" if raw else normal
+    if raw or video in ("dvvideo", "prores", "mpeg2video", "dnxhd", "mjpeg"):
+        s = pick_source({"sources": [x for x in item["sources"] if x.get("label") != "Passthrough"]}, fmt)
+        if s:
+            log("NPR's original is a raw studio file that most players cannot open – "
+                f"using NPR's {s.get('label') or 'web'} version.")
+            return {**src, "file": s["file"], "filesize": s.get("filesize") or 0, "passthrough": False,
+                    "label": s.get("label") or "best", "suffix": f" ({s['label']})" if s.get("label") else ""}, normal
+    return src, normal
+
+
 def preview_source(url, concert):
     """Small audio stream for listening: {"file", "duration", "headers"}."""
     concert = concert or youtube.concert_from_url(url)
@@ -606,7 +647,7 @@ class Job:
             meta = None
             self.log(f"Note: could not read concert details ({e}).")
 
-        ext = ".mp4" if self.fmt.video else (".mp3" if src["kind"] == "mp3" else ".m4a")
+        src, ext = usable_source(src, item, self.fmt, self.log)
         duration = src["duration"]
         out = os.path.join(self.out_dir, safe_filename(full_title) + src["suffix"] + ext)
         if os.path.exists(out):
@@ -627,7 +668,7 @@ class Job:
         self.log(f"Source:   {src['label']}" + (f", {size / 1e9:.2f} GB" if size else ""))
         if not self.fmt.video and src["passthrough"]:
             self.log("The whole original file is streamed to extract its audio – "
-                     "this takes a few minutes.")
+                     + ("this can take an hour or more." if size > 8e9 else "this takes a few minutes."))
 
         tmp = out + ".part" + ext
         attempts = 3
@@ -669,7 +710,7 @@ class Job:
                "-reconnect", "1", "-reconnect_streamed", "1",
                "-reconnect_on_network_error", "1", "-reconnect_delay_max", "30",
                "-rw_timeout", "60000000",
-               "-i", url, *maps, "-c", "copy",
+               "-i", url, *maps, "-c", "flac" if tmp.endswith(".flac") else "copy",
                *(["-movflags", "+faststart"] if tmp.endswith((".m4a", ".mp4")) else []), tmp]
         self.proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                      text=True, creationflags=NO_WINDOW)
@@ -694,7 +735,7 @@ class Job:
 
     def existing(self, stem):
         """An earlier download of this concert under that name, whatever its audio type."""
-        for ext in (".mp4",) if self.fmt.video else (".m4a", ".opus", ".mp3", ".ogg", ".aac"):
+        for ext in (".mp4",) if self.fmt.video else (".m4a", ".flac", ".opus", ".mp3", ".ogg", ".aac"):
             path = os.path.join(self.out_dir, stem + ext)
             if os.path.exists(path):
                 self.log(f"Already downloaded:\n  {path}")
