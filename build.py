@@ -6,10 +6,12 @@ Without --ffmpeg, ffmpeg.exe is taken from ./ffmpeg/ffmpeg.exe or from PATH.
 Output: dist/NPR-TDC-Downloader.exe
 """
 import argparse
+import hashlib
 import re
 import shutil
 import subprocess
 import sys
+import zlib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
@@ -35,6 +37,19 @@ VERSION_INFO = """VSVersionInfo(
 """
 
 
+SPEC = """# written by build.py
+a = Analysis([{main!r}], pathex=[{src!r}], datas=collect_data_files("sv_ttk") + [({icon!r}, "."), ({seed!r}, ".")],
+             hiddenimports=collect_submodules("yt_dlp.extractor") + ["mutagen.mp4", "mutagen.id3", "mutagen.oggopus"],
+             excludes=["curl_cffi", "cryptography", "PIL", "numpy"])
+# hundreds of small files the app never reads; each one makes starting slower
+unused = ("_tcl_data/tzdata/", "_tcl_data/msgs/", "_tk_data/msgs/", "_tk_data/images/", "_tk_data/demos/")
+a.datas = [d for d in a.datas if not d[0].replace("\\\\", "/").startswith(unused)]
+splash = Splash({splash!r}, binaries=a.binaries, datas=a.datas, always_on_top=False)
+exe = EXE(PYZ(a.pure), a.scripts, a.binaries, a.datas, splash, splash.binaries, name={name!r}, console=False,
+          upx=False, icon={icon!r}, version={vfile!r}, resources=[{ffmpeg!r} + ",10,FFMPEG"])
+"""
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--version", default="0.0.0-dev")
@@ -53,7 +68,11 @@ def main():
 
     build = ROOT / "build"
     build.mkdir(exist_ok=True)
-    (SRC / "_version.py").write_text(f'__version__ = "{version}"\n', encoding="utf-8")
+    data = ffmpeg.read_bytes()
+    (SRC / "_version.py").write_text(f'__version__ = "{version}"\n'
+                                     f'FFMPEG_SHA256 = "{hashlib.sha256(data).hexdigest()}"\n', encoding="utf-8")
+    packed = build / "ffmpeg.bin"  # see src/tdc/ffmpeg.py
+    packed.write_bytes(zlib.compress(data, 9))
     nums = [int(x) for x in re.findall(r"\d+", version)[:4]]
     nums += [0] * (4 - len(nums))
     vfile = build / "version_info.txt"
@@ -72,24 +91,13 @@ def main():
             print(f"WARNING: bundled catalogue not updated ({e})")
 
     icon = ROOT / "assets" / "icon.ico"
-    cmd = [
-        sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean", "--onefile", "--windowed",
-        "--name", NAME,
-        "--icon", str(icon),
-        "--version-file", str(vfile),
-        "--add-binary", f"{ffmpeg};.",
-        "--add-data", f"{icon};.",
-        "--add-data", f"{seed};.",
-        "--collect-data", "sv_ttk",
-        "--collect-submodules", "yt_dlp.extractor",
-        "--hidden-import", "mutagen.mp4",
-        "--hidden-import", "mutagen.id3",
-        "--paths", str(SRC),
-        "--workpath", str(build / "work"),
-        "--specpath", str(build),
-        "--distpath", str(ROOT / "dist"),
-        str(SRC / "npr_tdc_downloader.py"),
-    ]
+    spec = build / f"{NAME}.spec"
+    paths = {"main": SRC / "npr_tdc_downloader.py", "src": SRC, "icon": icon, "seed": seed,
+             "splash": ROOT / "assets" / "splash.png", "vfile": vfile, "ffmpeg": packed}
+    spec.write_text("from PyInstaller.utils.hooks import collect_data_files, collect_submodules\n"
+                    + SPEC.format(name=NAME, **{k: str(v) for k, v in paths.items()}), encoding="utf-8")
+    cmd = [sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean",
+           "--workpath", str(build / "work"), "--distpath", str(ROOT / "dist"), str(spec)]
     subprocess.run(cmd, check=True)
     exe = ROOT / "dist" / f"{NAME}.exe"
     print(f"\nbuilt {exe} ({exe.stat().st_size / 1e6:.1f} MB)")

@@ -7,23 +7,30 @@ NPR pages embed a JW Player video. JW Player's media API exposes a
 48 kHz). The streams that browsers and yt-dlp use are re-encoded copies with
 ~112 kbps audio. This app copies the original streams without re-encoding,
 then tags the file (artist, title, date, cover). Pages without a JW Player
-video fall back to yt-dlp.
+video fall back to yt-dlp, and pages NPR refuses to show to apps (most from
+before mid-2024) to the same concert on NPR Music's YouTube channel.
 """
 from __future__ import annotations
 
 import html as htmllib
+import base64
 import json
 import os
 import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass
+
+from . import youtube
+from .ffmpeg import ffmpeg
+from .details import about_text, html_to_text, parse_details, performers
 
 try:
     from _version import __version__  # noqa: F401  (written by build.py)
@@ -59,16 +66,6 @@ FORMATS = [
     Format("video720", "Video  ·  720p compressed  (MP4, ~300 MB)", True, "720p", " (720p)"),
 ]
 FORMAT_BY_KEY = {f.key: f for f in FORMATS}
-
-
-def find_ffmpeg():
-    for p in (os.path.join(BUNDLE_DIR, "ffmpeg.exe"), os.path.join(APP_DIR, "ffmpeg.exe")):
-        if os.path.isfile(p):
-            return p
-    return shutil.which("ffmpeg") or "ffmpeg"
-
-
-FFMPEG = find_ffmpeg()
 
 
 # ======================================================================= NPR / JW
@@ -186,8 +183,10 @@ def youtube_url(html):
 def collect_meta(html, url, full_title, item):
     """Best effort: missing pieces are simply left out."""
     artist, title = split_artist(full_title)
+    d = re.search(r'<meta[^>]+(?:property="og:description"|name="description")[^>]+content="([^"]+)"', html)
     meta = {"artist": artist, "title": title, "date": page_date(html, url),
-            "url": url, "cover": None}
+            "url": url, "cover": None, "description": htmllib.unescape(d.group(1)).strip() if d else None,
+            **parse_details(html_to_text(html))}
     imgs = [i for i in (item or {}).get("images", []) if "jpeg" in i.get("type", "")]
     if imgs:
         meta["cover"] = max(imgs, key=lambda i: i.get("width", 0))["src"]
@@ -195,6 +194,42 @@ def collect_meta(html, url, full_title, item):
         m = re.search(r'<meta[^>]+property="og:image"[^>]+content="([^"]+)"', html)
         meta["cover"] = m.group(1) if m else None
     return meta
+
+
+def full_title_of(artist):
+    """Page title as NPR writes it, for a concert known only by its catalogue name."""
+    if re.search(r"tiny desk", artist, re.I):
+        return artist
+    name = re.sub(r"\s*\(home\) concert$", "", artist, flags=re.I)
+    return f"{name}: Tiny Desk Concert" if name == artist else f"{name}: Tiny Desk (Home) Concert"
+
+
+def youtube_meta(info, url, concert):
+    artist, title = split_artist(full_title_of(concert["artist"]))
+    cover = [f"https://i.ytimg.com/vi/{info['id']}/{n}default.jpg" for n in ("maxres", "sd", "hq")]
+    return {"artist": artist, "title": title, "date": concert.get("date"), "url": url, "cover": cover,
+            "description": concert.get("teaser"), **parse_details(info.get("description") or "")}
+
+
+def fetch_cover(meta, log):
+    """(bytes, mime type) of the first picture that loads, or None."""
+    urls = meta.get("cover") or []
+    error = None
+    for u in [urls] if isinstance(urls, str) else urls:
+        try:
+            data = fetch(u, binary=True, timeout=30)
+            return data, "image/png" if data[:4] == b"\x89PNG" else "image/jpeg"
+        except Exception as e:
+            error = e
+    if error:
+        log(f"Note: cover picture could not be added ({error}).")
+    return None
+
+
+def _log_tags(meta, log):
+    shown = [f"{k}: {meta[k]}" for k in ("artist", "title", "date") if meta.get(k)]
+    shown += [f"{len(meta[k])} {n}" for k, n in (("setlist", "songs"), ("musicians", "musicians")) if meta.get(k)]
+    log(f"Tags added ({', '.join(shown)}).")
 
 
 def write_tags(path, meta, log, video=False):
@@ -208,12 +243,22 @@ def write_tags(path, meta, log, video=False):
             f = File(path, easy=True)
             if f.tags is None:
                 f.add_tags()
-            for k in ("artist", "title", "date"):
-                if meta.get(k):
-                    f[k] = meta[k]
-            f["album"] = ALBUM
+            values = {"artist": meta.get("artist"), "title": meta.get("title"), "date": meta.get("date"),
+                      "album": ALBUM}
+            if hasattr(f.tags, "vendor"):  # Opus / Ogg: any field name is allowed
+                values.update(albumartist=meta.get("artist"), genre="Live", organization="NPR",
+                              description=about_text(meta), comment=meta.get("url"), performer=performers(meta))
+                cover = fetch_cover(meta, log)
+                if cover:
+                    from mutagen.flac import Picture
+                    pic = Picture()
+                    pic.type, pic.data, pic.mime = 3, *cover
+                    values["metadata_block_picture"] = base64.b64encode(pic.write()).decode("ascii")
+            for k, v in values.items():
+                if v:
+                    f[k] = v
             f.save()
-            log("Tags added.")
+            _log_tags(meta, log)
             return
         from mutagen.mp4 import MP4, MP4Cover
         f = MP4(path)
@@ -221,28 +266,27 @@ def write_tags(path, meta, log, video=False):
             "\xa9nam": meta.get("title"), "\xa9ART": meta.get("artist"),
             "aART": meta.get("artist"), "\xa9alb": ALBUM, "\xa9day": meta.get("date"),
             "\xa9gen": "Live", "cprt": "NPR", "\xa9pub": "NPR", "\xa9cmt": meta.get("url"),
+            "desc": (meta.get("description") or "")[:255], "ldes": about_text(meta),
         }
         for k, v in tags.items():
             if v:
                 f[k] = [v]
         if video:
             f["stik"] = [6]  # media kind: music video
-        if meta.get("cover"):
-            try:
-                data = fetch(meta["cover"], binary=True, timeout=30)
-                fmt = MP4Cover.FORMAT_PNG if data[:4] == b"\x89PNG" else MP4Cover.FORMAT_JPEG
-                f["covr"] = [MP4Cover(data, imageformat=fmt)]
-            except Exception as e:
-                log(f"Note: cover picture could not be added ({e}).")
+        if performers(meta):
+            f["----:com.apple.iTunes:PERFORMER"] = [p.encode("utf-8") for p in performers(meta)]
+        cover = fetch_cover(meta, log)
+        if cover:
+            png = cover[1] == "image/png"
+            f["covr"] = [MP4Cover(cover[0], imageformat=MP4Cover.FORMAT_PNG if png else MP4Cover.FORMAT_JPEG)]
         f.save()
-        shown = ", ".join(f"{k}: {meta[k]}" for k in ("artist", "title", "date") if meta.get(k))
-        log(f"Tags added ({shown}).")
+        _log_tags(meta, log)
     except Exception as e:
         log(f"Note: the file is fine, but tags could not be added ({e}).")
 
 
 def _tag_mp3(path, meta, log):
-    from mutagen.id3 import APIC, COMM, ID3, TALB, TCON, TDRC, TIT2, TPE1, TPE2, TPUB, ID3NoHeaderError
+    from mutagen.id3 import APIC, COMM, ID3, TALB, TCON, TDRC, TIT2, TPE1, TPE2, TPUB, TXXX, ID3NoHeaderError
     try:
         tags = ID3(path)
     except ID3NoHeaderError:
@@ -254,16 +298,15 @@ def _tag_mp3(path, meta, log):
             tags.add(cls(encoding=3, text=v))
     if meta.get("url"):
         tags.add(COMM(encoding=3, lang="eng", desc="", text=meta["url"]))
-    if meta.get("cover"):
-        try:
-            data = fetch(meta["cover"], binary=True, timeout=30)
-            mime = "image/png" if data[:4] == b"\x89PNG" else "image/jpeg"
-            tags.add(APIC(encoding=3, mime=mime, type=3, desc="Cover", data=data))
-        except Exception as e:
-            log(f"Note: cover picture could not be added ({e}).")
+    if about_text(meta):
+        tags.add(TXXX(encoding=3, desc="DESCRIPTION", text=about_text(meta)))
+    if performers(meta):
+        tags.add(TXXX(encoding=3, desc="PERFORMER", text=performers(meta)))
+    cover = fetch_cover(meta, log)
+    if cover:
+        tags.add(APIC(encoding=3, mime=cover[1], type=3, desc="Cover", data=cover[0]))
     tags.save(path)
-    shown = ", ".join(f"{k}: {meta[k]}" for k in ("artist", "title", "date") if meta.get(k))
-    log(f"Tags added ({shown}).")
+    _log_tags(meta, log)
 
 
 def _remove(p):
@@ -273,6 +316,102 @@ def _remove(p):
         pass
 
 
+REFUSED = (401, 403, 404, 410)
+_youtube_ids = {}  # concert link -> video found earlier (preview, then download)
+
+
+class _Quiet:
+    """yt-dlp logger; without one it writes to a console the exe does not have."""
+
+    def debug(self, m): pass
+    def info(self, m): pass
+    def warning(self, m): pass
+    def error(self, m): pass
+
+
+def ytdlp_options(**more):
+    return {"logger": _Quiet(), "noplaylist": True, "noprogress": True, **more}
+
+
+def youtube_candidates(url, concert):
+    """[(video id, exact name match)]; raises if there is none."""
+    if url in _youtube_ids:
+        return [(_youtube_ids[url], True)]
+    found = youtube.search(concert["artist"], ytdlp_options()) if concert else []
+    if not found:
+        raise RuntimeError("This concert was not found on NPR Music's YouTube channel.")
+    return found
+
+
+def date_filter(concert, exact):
+    """yt-dlp match_filter: skip videos that were not uploaded around the concert's date."""
+    def check(info, *, incomplete=False):
+        if incomplete and not info.get("upload_date"):
+            return None
+        return None if youtube.date_fits(info.get("upload_date"), concert["date"], exact) else "other date"
+    return check
+
+
+NOT_THIS_DATE = ("NPR Music's YouTube channel only has other concerts by this artist, "
+                 "or the date does not match. Nothing was downloaded.")
+
+
+def resolve(html, fmt):
+    """Best source on the page as (source dict, JW item or None); (None, None) if none."""
+    mid = jw_media_id(html)
+    if mid:
+        item = jw_item(mid)
+        s = pick_source(item, fmt)
+        if s:
+            passthrough = s.get("label") == "Passthrough"
+            return {"file": s["file"], "filesize": s.get("filesize") or 0,
+                    "label": "original upload" if passthrough else (s.get("label") or "best"),
+                    "passthrough": passthrough, "kind": "mp4",
+                    "duration": float(item.get("duration") or 0),
+                    "suffix": "" if passthrough else fmt.suffix}, item
+    s = npr_direct_source(html)
+    if s:
+        s.update(filesize=0, passthrough=False, suffix="")
+        return s, None
+    return None, None
+
+
+def preview_source(url, concert):
+    """Small audio stream for listening: {"file", "duration", "headers"}."""
+    concert = concert or youtube.concert_from_url(url)
+    try:
+        html = fetch(url)
+    except urllib.error.HTTPError as e:
+        if e.code not in REFUSED:
+            raise
+        html = ""
+    mid = jw_media_id(html)
+    if mid:
+        item = jw_item(mid)
+        srcs = [s for s in item.get("sources", []) if s.get("type") in ("audio/mp4", "video/mp4")
+                and s.get("label") != "Passthrough"]
+        if srcs:
+            best = min(srcs, key=lambda s: (s["type"] != "audio/mp4", s.get("filesize") or 0))
+            return {"file": best["file"], "duration": float(item.get("duration") or 0)}
+    src = npr_direct_source(html)
+    if src:
+        return src
+    embedded = youtube_url(html)
+    import yt_dlp
+    for vid, exact in [(embedded, None)] if embedded else youtube_candidates(url, concert):
+        try:
+            with yt_dlp.YoutubeDL(ytdlp_options(format="bestaudio[ext=m4a]/bestaudio/best")) as ydl:
+                info = ydl.extract_info(embedded or f"https://www.youtube.com/watch?v={vid}", download=False)
+        except yt_dlp.utils.DownloadError as e:
+            raise youtube.explain(e) from None
+        if embedded or youtube.date_fits(info.get("upload_date"), concert["date"], exact):
+            if not embedded:
+                _youtube_ids[url] = vid
+            return {"file": info["url"], "duration": float(info.get("duration") or 0),
+                    "headers": info.get("http_headers")}
+    raise RuntimeError(NOT_THIS_DATE)
+
+
 class Cancelled(Exception):
     pass
 
@@ -280,7 +419,8 @@ class Cancelled(Exception):
 class Job:
     """One download. Runs in a worker thread; talks to the UI via callbacks."""
 
-    def __init__(self, url, fmt: Format, out_dir, log, progress):
+    def __init__(self, url, fmt: Format, out_dir, log, progress, concert=None):
+        self.concert = concert or youtube.concert_from_url(url)  # {"artist", "date", "teaser"}
         self.url, self.fmt, self.out_dir = url, fmt, out_dir
         self.log, self.progress = log, progress
         self.proc = None
@@ -292,27 +432,18 @@ class Job:
             self.proc.kill()
 
     def resolve(self, html):
-        """Best source on the page as (source dict, JW item or None); (None, None) if none."""
-        mid = jw_media_id(html)
-        if mid:
-            item = jw_item(mid)
-            s = pick_source(item, self.fmt)
-            if s:
-                passthrough = s.get("label") == "Passthrough"
-                return {"file": s["file"], "filesize": s.get("filesize") or 0,
-                        "label": "original upload" if passthrough else (s.get("label") or "best"),
-                        "passthrough": passthrough, "kind": "mp4",
-                        "duration": float(item.get("duration") or 0),
-                        "suffix": "" if passthrough else self.fmt.suffix}, item
-        s = npr_direct_source(html)
-        if s:
-            s.update(filesize=0, passthrough=False, suffix="")
-            return s, None
-        return None, None
+        return resolve(html, self.fmt)
 
     def run(self):
         self.log("Reading the NPR page …")
-        html = fetch(self.url)
+        try:
+            html = fetch(self.url)
+        except urllib.error.HTTPError as e:
+            if e.code not in REFUSED:
+                raise
+            self.log(f"NPR's website does not let apps open this page (HTTP {e.code}) – "
+                     "looking for the concert on NPR Music's YouTube channel …")
+            return self.run_youtube()
         src, item = self.resolve(html)
         if src and src["kind"] == "mp3" and self.fmt.video:
             yt = youtube_url(html)
@@ -389,7 +520,7 @@ class Job:
     def _ffmpeg(self, url, tmp, duration):
         """Copy streams from url into tmp. Returns (exit code, seconds written, stderr)."""
         maps = ["-map", "0:v:0", "-map", "0:a:0"] if self.fmt.video else ["-map", "0:a:0", "-vn"]
-        cmd = [FFMPEG, "-hide_banner", "-loglevel", "error", "-nostats", "-y",
+        cmd = [ffmpeg(), "-hide_banner", "-loglevel", "error", "-nostats", "-y",
                "-progress", "pipe:1",
                # resume (HTTP range request) when the server drops the connection
                "-reconnect", "1", "-reconnect_streamed", "1",
@@ -418,7 +549,33 @@ class Job:
         t.join(timeout=5)
         return rc, got, "".join(err_lines)
 
-    def run_ytdlp(self, html, target=None):
+    def existing(self, stem):
+        """An earlier download of this concert under that name, whatever its audio type."""
+        for ext in (".mp4",) if self.fmt.video else (".m4a", ".opus", ".mp3", ".ogg", ".aac"):
+            path = os.path.join(self.out_dir, stem + ext)
+            if os.path.exists(path):
+                self.log(f"Already downloaded:\n  {path}")
+                self.progress(100, None)
+                return path
+        return None
+
+    def run_youtube(self):
+        """The concert's video on NPR Music's YouTube channel, if name and date fit."""
+        candidates = youtube_candidates(self.url, self.concert)
+        done = self.existing(safe_filename(full_title_of(self.concert["artist"])))
+        if done:
+            return done
+        for vid, exact in candidates:
+            if self.cancelled:
+                raise Cancelled()
+            path = self.run_ytdlp("", f"https://www.youtube.com/watch?v={vid}", date_filter(self.concert, exact))
+            if path:
+                _youtube_ids[self.url] = vid
+                return path
+        raise RuntimeError(NOT_THIS_DATE)
+
+    def run_ytdlp(self, html, target=None, match=None):
+        """Download with yt-dlp. With `match`, None means the video was skipped by it."""
         import yt_dlp
 
         def hook(d):
@@ -427,45 +584,54 @@ class Job:
             if d.get("status") == "downloading":
                 total = d.get("total_bytes") or d.get("total_bytes_estimate")
                 if total:
-                    self.progress(d.get("downloaded_bytes", 0) / total * 100, d.get("eta"))
+                    self.progress(min(99.9, d.get("downloaded_bytes", 0) / total * 100), d.get("eta"))
 
-        log = self.log
-
-        class Logger:
-            def debug(self, m): pass
-            def info(self, m): pass
-            def warning(self, m): log("Warning: " + m)
-            def error(self, m): log(m)
-
-        opts = {
-            "outtmpl": os.path.join(self.out_dir, (safe_filename(page_title(html)).replace("%", "%%")
-                                                   if page_title(html) else "%(title)s") + ".%(ext)s"),
-            "ffmpeg_location": FFMPEG,
-            "progress_hooks": [hook],
-            "logger": Logger(),
-            "noplaylist": True,
-            "windowsfilenames": True,
-        }
+        title = full_title_of(self.concert["artist"]) if match else page_title(html)
+        # unfinished files stay in this folder, which is always removed
+        work = tempfile.mkdtemp(prefix=".tdc-", dir=self.out_dir)
+        opts = ytdlp_options(
+            outtmpl=(safe_filename(title).replace("%", "%%") if title else "%(title)s") + ".%(ext)s",
+            paths={"home": self.out_dir, "temp": work},
+            ffmpeg_location=ffmpeg(),
+            progress_hooks=[hook],
+            windowsfilenames=True,
+            retries=5, fragment_retries=5,
+            postprocessors=[{"key": "FFmpegMetadata", "add_metadata": False, "add_chapters": True,
+                             "add_infojson": False}],
+        )
+        if match:
+            opts["match_filter"] = match
         if self.fmt.video:
             height = {"video1080": 1080, "video720": 720}.get(self.fmt.key)
             opts["format"] = f"bv*[height<={height}]+ba/b" if height else "bv*+ba/b"
             opts["merge_output_format"] = "mp4"
         else:
             opts["format"] = "bestaudio/best"
-            opts["postprocessors"] = [{"key": "FFmpegExtractAudio", "preferredcodec": "best"}]
+            opts["postprocessors"].insert(0, {"key": "FFmpegExtractAudio", "preferredcodec": "best"})
         try:
             with yt_dlp.YoutubeDL(opts) as ydl:
                 info = ydl.extract_info(target or self.url, download=True)
         except yt_dlp.utils.DownloadError as e:
             if self.cancelled:
                 raise Cancelled()
-            raise RuntimeError(str(e).replace("ERROR: ", ""))
-        downloads = info.get("requested_downloads") or [{}]
-        path = downloads[0].get("filepath")
+            raise youtube.explain(e) from None
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
+        downloads = info.get("requested_downloads")
+        if match and not downloads:
+            return None
+        path = (downloads or [{}])[0].get("filepath")
         self.progress(100, None)
         if path:
             try:
-                meta = collect_meta(html, self.url, page_title(html) or info.get("title", ""), None)
+                if match:
+                    q = info.get("height") if self.fmt.video else None
+                    self.log("Source:   YouTube, NPR Music channel" + (f", {q}p" if q else ""))
+                    meta = youtube_meta(info, self.url, self.concert)
+                else:
+                    meta = collect_meta(html, self.url, page_title(html) or info.get("title", ""), None)
+                    for k, v in parse_details(info.get("description") or "").items():
+                        meta[k] = meta.get(k) or v
                 write_tags(path, meta, self.log, video=self.fmt.video)
             except Exception as e:
                 self.log(f"Note: the file is fine, but tags could not be added ({e}).")

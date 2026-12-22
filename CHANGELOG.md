@@ -1,0 +1,66 @@
+# Changelog
+
+The section of a version becomes the "What's new" text of its GitHub release
+(see `tools/release_notes.py`). Add it before pushing the tag.
+
+## 2.0.0
+
+**New**
+
+- **Older concerts work again.** NPR's website now refuses to show most concerts from before mid-2024
+  to apps. The app gets those from NPR Music's own YouTube channel instead, and only if artist and
+  date match, so you never get a different concert by the same artist.
+- **Listen before you download:** select a concert and click **Listen** (or double-click it). You can
+  pause and jump to any point.
+- **Queue tab:** see what is waiting, move a concert to the front, remove single ones, pause, and retry
+  failed downloads. Unfinished downloads are still there after a restart.
+- **Updates inside the app:** it tells you about a new version and installs it with one click.
+- **More information in your files:** description, set list and musicians with their instruments. Files
+  from YouTube also get chapters for the songs, if the video has them.
+
+**Better**
+
+- The app opens faster, and shows a small "Starting" window right away.
+- No more black flash when you bring the window back from the taskbar.
+
+**Good to know**
+
+- Concerts from YouTube have YouTube's sound quality (about 130 kbps), not NPR's original. Their audio
+  files usually end in `.opus`.
+- To open faster, the app now keeps FFmpeg (about 130 MB) in
+  `%LOCALAPPDATA%\NPR Tiny Desk Downloader`. You can delete that folder at any time.
+- This update still has to be downloaded by hand. From now on, the app can update itself.
+
+## 1.1.3
+
+- New concerts are found again: NPR now blocks automated access to its archive pages, so the app
+  reads NPR's RSS feed instead.
+- The catalogue is also kept up to date on GitHub every week, so you don't miss concerts if you
+  rarely open the app.
+- The full catalogue is built in and there on first start. A list you already have is never replaced.
+- The log tells you when concerts may be missing from the catalogue.
+
+## 1.1.2
+
+- Sharper icon in the taskbar and title bar, at every display scaling.
+
+## 1.1.1
+
+- The app checks for new concerts on every start and lists what it found in the log.
+- The catalogue shows when it was last checked.
+
+## 1.1.0
+
+- New **Catalogue** tab with every concert since 2008: search, filter by year, sort, and see what
+  you have already saved.
+- Select several concerts and download them one after another.
+- Older concerts work too, including pages that only have an MP3 or a YouTube video.
+- MP3 files get artist, title, date and cover.
+
+## 1.0.1
+
+- Fixed the automatic build of the exe. No changes to the app itself.
+
+## 1.0.0
+
+- First release: save Tiny Desk concerts as audio or video in original quality, with tags and cover.

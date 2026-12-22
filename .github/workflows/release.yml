@@ -23,6 +23,8 @@ jobs:
         shell: pwsh
     steps:
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0  # all commits and tags, for the release notes
 
       - uses: actions/setup-python@v6
         with:
@@ -102,20 +104,34 @@ jobs:
             dist/NPR-TDC-Downloader.exe.sha256
             dist/ffmpeg-LICENSE.txt
 
+      - name: Write release notes
+        if: github.ref_type == 'tag'
+        env:
+          FFMPEG_NAME: ${{ steps.ffmpeg.outputs.name }}
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+          $new = (python tools/release_notes.py $tag) -join "`n"
+          if ($LASTEXITCODE -ne 0) { throw "Could not write the release notes" }
+          $download = @'
+          ## Download
+          **[NPR-TDC-Downloader.exe](https://github.com/{repo}/releases/download/{tag}/NPR-TDC-Downloader.exe)** – Windows 10/11, 64-bit. Nothing to install: just double-click it.
+
+          The first time, Windows may show *"Windows protected your PC"* because the app is not code-signed. Click **More info → Run anyway**.
+
+          Bundled FFmpeg: `{ffmpeg}` (LGPL, see `ffmpeg-LICENSE.txt`).
+          '@
+          $download = $download.Replace("{repo}", $env:GITHUB_REPOSITORY).Replace("{tag}", $tag).Replace("{ffmpeg}", $env:FFMPEG_NAME)
+          "$new`n$download" | Out-File -Encoding utf8 release-notes.md
+          Get-Content release-notes.md
+
       - name: Publish GitHub release
         if: github.ref_type == 'tag'
         uses: softprops/action-gh-release@v2
         with:
           name: NPR Tiny Desk Downloader ${{ steps.ver.outputs.version }}
-          generate_release_notes: true
+          body_path: release-notes.md
           prerelease: ${{ contains(github.ref_name, '-') }}
-          body: |
-            ## Download
-            **[NPR-TDC-Downloader.exe](https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}/NPR-TDC-Downloader.exe)** – Windows 10/11, 64-bit. Nothing to install: just double-click it.
-
-            The first time, Windows may show *"Windows protected your PC"* because the app is not code-signed. Click **More info → Run anyway**.
-
-            Bundled FFmpeg: `${{ steps.ffmpeg.outputs.name }}` (LGPL, see `ffmpeg-LICENSE.txt`).
           files: |
             dist/NPR-TDC-Downloader.exe
             dist/NPR-TDC-Downloader.exe.sha256

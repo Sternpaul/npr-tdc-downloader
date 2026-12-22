@@ -6,14 +6,19 @@ import queue
 import re
 import threading
 import tkinter as tk
-from collections import deque
-from tkinter import filedialog, scrolledtext, ttk
+import webbrowser
+from tkinter import filedialog, messagebox, scrolledtext, ttk
 
-from . import core
+from . import core, updater
 from .catalogue import Catalogue
 from .core import FORMAT_BY_KEY, FORMATS, APP_DIR, BUNDLE_DIR, __version__
+from .ffmpeg import ffmpeg
+from .jobqueue import ACTIVE, CANCELLED, FAILED, SAVED, WAITING, JobQueue
+from .player import Player
+from .youtube import Blocked
 
 ALL_YEARS = "All years"
+STATUS = {WAITING: "Waiting", ACTIVE: "Starting …", SAVED: "Saved", FAILED: "Failed", CANCELLED: "Cancelled"}
 
 
 def windows_dark_mode():
@@ -24,6 +29,11 @@ def windows_dark_mode():
         return winreg.QueryValueEx(k, "AppsUseLightTheme")[0] == 0
     except Exception:
         return False
+
+
+def fmt_time(sec):
+    sec = int(sec)
+    return f"{sec // 60}:{sec % 60:02d}"
 
 
 def fmt_eta(sec):
@@ -40,22 +50,34 @@ class App:
         self.settings = core.load_settings()
         self.history = core.History()
         self.catalogue = Catalogue()
-        self.pending = deque()          # (url, Format, name)
-        self.job = None
-        self.job_info = None
-        self.batch = {"total": 0, "ok": 0, "failed": 0}
+        self.jobs = JobQueue()
+        self.job = None                 # running core.Job
+        self.job_item = None            # its entry in self.jobs
+        self.worker = None
+        self.batch = {"ok": 0, "failed": 0}
+        self.paused = bool(self.jobs.with_status(WAITING))  # left from last time: ask before starting
+        self.player = Player()
+        self.listening = None           # link of the concert in the player
+        self.listen_id = 0
+        self.dragging = False
+        self.release = None
+        self.closed = False
         self.cat_busy = False
         self.sort = ("date", True)
         self.dark = windows_dark_mode()
 
+        root.attributes("-alpha", 0)  # invisible until everything is drawn
         self._setup_window()
         self._build()
         root.protocol("WM_DELETE_WINDOW", self.close)
         root.after(100, self.poll)
 
         self.render_catalogue()
-        # full scan if there is no list yet; otherwise a quick check for new concerts (1-2 pages)
-        self.refresh_catalogue(quiet=bool(self.catalogue.items))
+        self.render_queue()
+        if self.paused:
+            n = len(self.jobs.with_status(WAITING))
+            self.log(f"{n} download{'s' if n != 1 else ''} left from last time – "
+                     "open the Queue tab and click “Start queue” to continue.")
 
         if url:
             self.nb.select(self.link_tab)
@@ -64,6 +86,35 @@ class App:
                 self.fmt.set(FORMAT_BY_KEY[fmt_key].label)
             if autostart:
                 root.after(500, self.download_link)
+        root.bind("<Unmap>", self._hide, add="+")
+        root.bind("<Map>", self._show_when_drawn, add="+")
+        self._show_when_drawn()
+        root.after(400, self._start_background_work)  # not earlier: it would slow down drawing
+
+    def _start_background_work(self):
+        # full scan if there is no list yet; otherwise a quick check for new concerts
+        self.refresh_catalogue(quiet=bool(self.catalogue.items))
+        updater.clean_up()
+        self._in_background(ffmpeg, lambda p: None, lambda e: self.log(f"Problem with FFmpeg: {e}"))
+        self._in_background(updater.check, self._update_found, lambda e: None)
+
+    # ------------------------------------------------------------------ smooth appearance
+    # Windows shows a restored window at once, but Tk needs a moment to draw its
+    # controls, which stay black until then. So it is transparent in the meantime.
+    def _hide(self, e=None):
+        if e is None or e.widget is self.root:
+            self.root.attributes("-alpha", 0)
+
+    def _show_when_drawn(self, e=None):
+        if e is None or e.widget is self.root:
+            self.root.after_idle(self._show)
+
+    def _show(self):
+        try:
+            self.root.update()
+        finally:
+            if self.root.winfo_exists() and self.root.state() != "iconic":
+                self.root.attributes("-alpha", 1)
 
     # ------------------------------------------------------------------ layout
     def _setup_window(self):
@@ -139,6 +190,14 @@ class App:
 
         head = ttk.Frame(outer)
         head.grid(row=0, column=0, sticky="ew", pady=(0, 10))
+        self.update_box = ttk.Frame(head)  # shown when there is a new version
+        self.update_text = tk.StringVar()
+        ttk.Label(self.update_box, textvariable=self.update_text, style="Field.TLabel").pack(side="left", padx=(0, 10))
+        ttk.Button(self.update_box, text="What's new",
+                   command=lambda: webbrowser.open(updater.PAGE)).pack(side="left", padx=(0, 6))
+        self.update_btn = ttk.Button(self.update_box, text="Update now", style="Accent.TButton",
+                                     command=self.install_update)
+        self.update_btn.pack(side="left")
         ttk.Label(head, text="Tiny Desk Downloader", style="Title.TLabel").pack(anchor="w")
         ttk.Label(head, text="Save NPR Tiny Desk concerts in the best quality NPR offers.",
                   style="Sub.TLabel").pack(anchor="w")
@@ -148,9 +207,12 @@ class App:
         self.cat_tab = ttk.Frame(self.nb, padding=12)
         self.link_tab = ttk.Frame(self.nb, padding=12)
         self.nb.add(self.cat_tab, text="  Catalogue  ")
+        self.queue_tab = ttk.Frame(self.nb, padding=12)
         self.nb.add(self.link_tab, text="  Paste a link  ")
+        self.nb.add(self.queue_tab, text="  Queue  ")
         self._build_catalogue(self.cat_tab)
         self._build_link(self.link_tab)
+        self._build_queue(self.queue_tab)
 
         bottom = ttk.Frame(outer)
         bottom.grid(row=2, column=0, sticky="nsew", pady=(12, 0))
@@ -190,6 +252,7 @@ class App:
         sb.grid(row=1, column=2, sticky="ns")
         tv.configure(yscrollcommand=sb.set)
         tv.bind("<<TreeviewSelect>>", lambda e: self.show_selection())
+        tv.bind("<Double-1>", lambda e: self.listen() if tv.identify_row(e.y) else None)
         tv.bind("<Control-a>", lambda e: tv.selection_set(tv.get_children()))
         self.tree = tv
 
@@ -198,15 +261,54 @@ class App:
                   style="Sub.TLabel").grid(row=2, column=0, columnspan=3, sticky="ew", pady=(8, 6))
 
         act = ttk.Frame(f)
-        act.grid(row=3, column=0, columnspan=3, sticky="ew")
+        act.grid(row=4, column=0, columnspan=3, sticky="ew")
         self.btn_audio = ttk.Button(act, text="Download best audio", style="Accent.TButton",
                                     command=lambda: self.enqueue_selected("audio"))
         self.btn_audio.pack(side="left")
         self.btn_video = ttk.Button(act, text="Download best video",
                                     command=lambda: self.enqueue_selected("video"))
         self.btn_video.pack(side="left", padx=8)
+        ttk.Button(act, text="Listen", command=self.listen).pack(side="left")
         self.cat_status = tk.StringVar(value="")
         ttk.Label(act, textvariable=self.cat_status, style="Sub.TLabel").pack(side="right")
+
+        pl = self.player_box = ttk.Frame(f)  # only visible while listening
+        pl.grid(row=3, column=0, columnspan=3, sticky="ew", pady=(0, 10))
+        pl.columnconfigure(2, weight=1)
+        self.play_btn = ttk.Button(pl, text="Pause", width=8, command=self.player.toggle_pause)
+        self.play_btn.grid(row=0, column=0)
+        self.play_text = tk.StringVar()
+        ttk.Label(pl, textvariable=self.play_text, style="Status.TLabel").grid(row=0, column=1, padx=10)
+        self.seek = ttk.Scale(pl, from_=0, to=1)
+        self.seek.grid(row=0, column=2, sticky="ew")
+        self.seek.bind("<Button-1>", self._seek_start)
+        self.seek.bind("<ButtonRelease-1>", self._seek_end)
+        ttk.Button(pl, text="Stop", width=8, command=self.stop_listening).grid(row=0, column=3, padx=(10, 0))
+        pl.grid_remove()
+
+    def _build_queue(self, f):
+        f.columnconfigure(0, weight=1)
+        f.rowconfigure(0, weight=1)
+        tv = ttk.Treeview(f, columns=("name", "format", "status"), show="headings", selectmode="extended")
+        for c, w, title in (("name", 330, "Concert"), ("format", 90, "Format"), ("status", 350, "Status")):
+            tv.heading(c, text=title, anchor="w")
+            tv.column(c, width=w, anchor="w", stretch=(c != "format"))
+        tv.grid(row=0, column=0, sticky="nsew")
+        sb = ttk.Scrollbar(f, orient="vertical", command=tv.yview)
+        sb.grid(row=0, column=1, sticky="ns")
+        tv.configure(yscrollcommand=sb.set)
+        tv.bind("<Delete>", lambda e: self.remove_selected())
+        tv.bind("<Control-a>", lambda e: tv.selection_set(tv.get_children()))
+        self.qtree = tv
+        b = ttk.Frame(f)
+        b.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(10, 0))
+        self.pause_btn = ttk.Button(b, text="Pause queue", command=self.toggle_queue)
+        self.pause_btn.pack(side="left")
+        self.retry_btn = ttk.Button(b, text="Retry failed", command=self.retry_failed)
+        self.retry_btn.pack(side="left", padx=8)
+        ttk.Button(b, text="Download next", command=self.move_first).pack(side="left")
+        ttk.Button(b, text="Remove", command=self.remove_selected).pack(side="left", padx=8)
+        ttk.Button(b, text="Clear finished", command=self.clear_finished).pack(side="right")
 
     def _build_link(self, f):
         f.columnconfigure(1, weight=1)
@@ -271,7 +373,7 @@ class App:
 
     def poll(self):
         try:
-            while True:
+            while not self.closed:
                 kind, val = self.q.get_nowait()
                 if kind == "log":
                     self.logbox.configure(state="normal")
@@ -282,13 +384,30 @@ class App:
                     self._show_progress(*val)
                 elif kind == "job_done":
                     self._job_done(*val)
+                elif kind == "call":
+                    val()
                 elif kind == "cat_status":
                     self.cat_status.set(val)
                 elif kind == "cat_done":
                     self._catalogue_done(*val)
         except queue.Empty:
             pass
+        if self.closed:
+            return
+        self._show_player()
         self._poll_id = self.root.after(100, self.poll)
+
+    def _in_background(self, work, done, failed):
+        """Run work() in a thread, then done(result) or failed(error) in the window's thread."""
+        def run():
+            try:
+                result = work()
+            except Exception as e:
+                error = e
+                self.q.put(("call", lambda: failed(error)))
+            else:
+                self.q.put(("call", lambda: done(result)))
+        threading.Thread(target=run, daemon=True).start()
 
     # ------------------------------------------------------------------ catalogue
     def refresh_catalogue(self, quiet=False):
@@ -397,6 +516,73 @@ class App:
         items.sort(key=lambda i: i["date"], reverse=True)
         self.enqueue([(i["url"], fmt, i["artist"]) for i in items])
 
+    # ------------------------------------------------------------------ preview
+    def listen(self):
+        sel = self.tree.selection()
+        if len(sel) != 1:
+            self.teaser.set("Select one concert to listen to.")
+            return
+        url = sel[0]
+        if url == self.listening:
+            self.player.toggle_pause()
+            return
+        self.player.stop()
+        it = self.items_by_url[url]
+        self.listening, self.listen_name = url, it["artist"]
+        self.listen_id += 1
+        this = self.listen_id
+        self.finding = True
+
+        def ready(source):
+            if this == self.listen_id:
+                self.finding = False
+                self.player.play(source)
+
+        def failed(e):
+            if this == self.listen_id:
+                self.log(f"Preview of {it['artist']} is not possible: {e}")
+                self.stop_listening()
+                self.teaser.set("No preview available – see the log below.")
+
+        self.seek.set(0)
+        self.player_box.grid()
+        self._in_background(lambda: core.preview_source(url, it), ready, failed)
+
+    def stop_listening(self):
+        self.listen_id += 1
+        self.listening, self.finding = None, False
+        self.player.stop()
+        self.player_box.grid_remove()
+
+    def _seek_start(self, e):
+        if not self.player.duration:
+            return "break"
+        self.dragging = True
+        self.seek.set(self.seek.get(e.x, e.y))  # jump to the click instead of moving a step
+
+    def _seek_end(self, _e):
+        if self.dragging:
+            self.dragging = False
+            self.player.seek(self.seek.get() * self.player.duration)
+
+    def _show_player(self):
+        if not self.listening:
+            return
+        p = self.player
+        if not self.finding and p.state in ("stopped", "error"):
+            if p.state == "error":
+                self.log(f"Preview stopped: {p.error}.")
+            self.stop_listening()
+            return
+        self.play_btn.configure(text="Resume" if p.state == "paused" else "Pause")
+        if self.finding or p.state == "loading":
+            self.play_text.set(f"{self.listen_name}  ·  loading …")
+            return
+        pos = self.seek.get() * p.duration if self.dragging else p.position
+        self.play_text.set(f"{self.listen_name}  ·  {fmt_time(pos)}" + (f" / {fmt_time(p.duration)}" if p.duration else ""))
+        if p.duration and not self.dragging:
+            self.seek.set(min(1, pos / p.duration))
+
     # ------------------------------------------------------------------ link tab
     def _tab_changed(self, _e):
         if self.nb.select() == str(self.link_tab) and not self.url.get().strip():
@@ -423,93 +609,188 @@ class App:
             self.status.set("Paste a link first")
             self.log("Please paste the link of a Tiny Desk concert page (https://www.npr.org/…).")
             return
-        self.enqueue([(url, self.current_format(), url.rstrip("/").rsplit("/", 1)[-1])])
+        known = self.items_by_url.get(url)
+        self.enqueue([(url, self.current_format(), known["artist"] if known else url.rstrip("/").rsplit("/", 1)[-1])])
 
     # ------------------------------------------------------------------ queue
     def enqueue(self, jobs):
-        busy = {(u, f.key) for u, f, _ in self.pending}
-        if self.job_info:
-            busy.add((self.job_info[0], self.job_info[1].key))
-        added = [j for j in jobs if (j[0], j[1].key) not in busy]
+        if not self.job:
+            self.batch = {"ok": 0, "failed": 0}
+        added = [i for i in (self.jobs.add(url, fmt.key, name) for url, fmt, name in jobs) if i]
         if not added:
             self.status.set("Already in the queue")
             return
-        if not self.job and not self.pending:
-            self.batch = {"total": 0, "ok": 0, "failed": 0}
-        self.pending.extend(added)
-        self.batch["total"] += len(added)
         if len(added) > 1:
             self.log(f"Added {len(added)} concerts to the queue.")
-        self.cancel_btn.configure(state="normal")
+        self.paused = False
+        self.render_queue()
         self.start_next()
 
-    def start_next(self):
-        if self.job or not self.pending:
-            return
-        url, fmt, name = self.pending.popleft()
-        self.job_info = (url, fmt, name)
-        self.bar["value"] = 0
+    def render_queue(self):
+        sel = set(self.qtree.selection())
+        self.qtree.delete(*self.qtree.get_children())
+        for i in self.jobs.items:
+            fmt = {"audio": "Audio", "video": "Video"}.get(i["fmt"]) or i["fmt"].replace("video", "Video ") + "p"
+            self.qtree.insert("", "end", iid=i["id"], values=(i["name"], fmt, self._status_text(i)))
+        self.qtree.selection_set([x for x in sel if self.qtree.exists(x)])
+        self._queue_buttons()
+
+    @staticmethod
+    def _status_text(item):
+        return STATUS[item["status"]] + (f": {item['error']}" if item["error"] else "")
+
+    def _queue_buttons(self):
+        waiting = len(self.jobs.with_status(WAITING))
+        open_ = waiting + bool(self.job)
+        self.nb.tab(self.queue_tab, text=f"  Queue ({open_})  " if open_ else "  Queue  ")
+        self.pause_btn.configure(text="Start queue" if self.paused else "Pause queue",
+                                 state="normal" if waiting or self.paused else "disabled")
+        self.retry_btn.configure(state="normal" if self.jobs.with_status(FAILED, CANCELLED) else "disabled")
+        self.cancel_btn.configure(state="normal" if open_ else "disabled")
+
+    def toggle_queue(self):
+        self.paused = not self.paused
+        if self.paused and self.job:
+            self.log("Queue paused: the running download is finished first.")
+        self._queue_buttons()
+        self.start_next()
+
+    def retry_failed(self):
+        if not self.job:
+            self.batch = {"ok": 0, "failed": 0}
+        self.jobs.retry()
+        self.paused = False
+        self.render_queue()
+        self.start_next()
+
+    def move_first(self):
+        self.jobs.to_front(set(self.qtree.selection()))
+        self.render_queue()
+
+    def remove_selected(self):
+        sel = set(self.qtree.selection())
+        if self.job and self.job_item["id"] in sel:
+            self.status.set("Cancelling …")
+            self.job.cancel()
+        self.jobs.remove(sel)
+        self.render_queue()
+
+    def clear_finished(self):
+        self.jobs.clear_finished()
+        self.render_queue()
+
+    def _count(self):
+        """(number of the running download, total) of this batch."""
         n = self.batch["ok"] + self.batch["failed"] + 1
-        self.log(f"\n── {name}  ({'video' if fmt.video else 'audio'}"
-                 + (f", {n} of {self.batch['total']}" if self.batch["total"] > 1 else "") + ")")
-        self.job = core.Job(url, fmt, self.out_dir.get(), self.log, self.set_progress)
+        return n, n + len(self.jobs.with_status(WAITING))
+
+    def start_next(self):
+        if self.job or self.paused:
+            return
+        item = self.jobs.next()
+        if not item:
+            return
+        fmt = FORMAT_BY_KEY[item["fmt"]]
+        self.job_item = item
+        n, total = self._count()
+        self.log(f"\n── {item['name']}  ({'video' if fmt.video else 'audio'}"
+                 + (f", {n} of {total}" if total > 1 else "") + ")")
+        self.job = core.Job(item["url"], fmt, self.out_dir.get(), self.log, self.set_progress,
+                            self.items_by_url.get(item["url"]))
         self._show_progress(0, None)
-        threading.Thread(target=self._worker, args=(self.job,), daemon=True).start()
+        self.render_queue()
+        self.worker = threading.Thread(target=self._worker, args=(self.job,), daemon=True)
+        self.worker.start()
 
     def _worker(self, job):
         try:
             path = job.run()
             self.log(f"Saved: {path}")
-            self.q.put(("job_done", (True, path, None)))
+            self.q.put(("job_done", (SAVED, path, None)))
         except core.Cancelled:
-            self.q.put(("job_done", (False, None, "Cancelled.")))
+            self.q.put(("job_done", (CANCELLED, None, None)))
         except Exception as e:
             self.log(f"Failed: {e}")
-            self.q.put(("job_done", (False, None, str(e))))
+            self.q.put(("job_done", (FAILED, None, e)))
 
     def _show_progress(self, pct, eta):
         self.bar["value"] = pct
-        if not self.job_info:
+        if not self.job_item:
             return
-        name = self.job_info[2]
-        total = self.batch["total"]
-        n = self.batch["ok"] + self.batch["failed"] + 1
-        prefix = f"{n} of {total}  ·  " if total > 1 else ""
-        self.status.set(f"{prefix}{name}  ·  {pct:.0f} %" + (f"  ·  {fmt_eta(eta)}" if eta else ""))
+        n, total = self._count()
+        text = f"{pct:.0f} %" + (f"  ·  {fmt_eta(eta)}" if eta else "")
+        self.status.set((f"{n} of {total}  ·  " if total > 1 else "") + f"{self.job_item['name']}  ·  {text}")
+        if self.qtree.exists(self.job_item["id"]):
+            self.qtree.set(self.job_item["id"], "status", text)
 
-    def _job_done(self, ok, path, err):
-        url, fmt, _ = self.job_info
-        self.job, self.job_info = None, None
-        if ok:
+    def _job_done(self, status, path, err):
+        item = self.job_item
+        self.job = self.job_item = None
+        self.jobs.finish(item, status, str(err) if err else "")
+        if status == SAVED:
             self.batch["ok"] += 1
             if path and os.path.isfile(path):
-                self.history.add(url, fmt.key, path)
-                if self.tree.exists(url):
-                    self.tree.set(url, "saved", self.saved_label(url))
-        elif err == "Cancelled.":
-            pass
-        else:
+                self.history.add(item["url"], item["fmt"], path)
+                if self.tree.exists(item["url"]):
+                    self.tree.set(item["url"], "saved", self.saved_label(item["url"]))
+        elif status == FAILED:
             self.batch["failed"] += 1
-        if self.pending:
-            self.start_next()
+            if isinstance(err, Blocked) and self.jobs.with_status(WAITING):
+                self.paused = True  # the others would fail for the same reason
+                self.log("Queue paused. Later, click “Retry failed” in the Queue tab.")
+        self.start_next()
+        self.render_queue()
+        if self.job:
             return
-        self.cancel_btn.configure(state="disabled")
-        b = self.batch
-        if err == "Cancelled.":
+        b, waiting = self.batch, len(self.jobs.with_status(WAITING))
+        if waiting:
+            self.status.set(f"Queue paused – {waiting} waiting")
+        elif status == CANCELLED:
             self.status.set("Cancelled")
             self.bar["value"] = 0
-        elif b["total"] > 1:
+        elif b["ok"] + b["failed"] > 1:
             self.status.set(f"Finished: {b['ok']} saved" + (f", {b['failed']} failed" if b["failed"] else ""))
         else:
-            self.status.set("Done" if ok else "Failed – see details below")
+            self.status.set("Done" if status == SAVED else "Failed – see details below")
         if self.only_new.get():
             self.render_catalogue()
 
     def cancel(self):
-        self.pending.clear()
+        self.jobs.cancel_waiting()
+        self.paused = False
         if self.job:
             self.status.set("Cancelling …")
             self.job.cancel()
+        self.render_queue()
+
+    # ------------------------------------------------------------------ update
+    def _update_found(self, release):
+        if release:
+            self.release = release
+            self.update_text.set(f"Version {release.version} is available")
+            self.update_box.place(relx=1, rely=0, anchor="ne")
+
+    def install_update(self):
+        if self.job and not messagebox.askyesno(
+                core.APP_NAME, "A download is running. If you update now, it stops and starts again "
+                               "from the queue after the update.\n\nUpdate now?", parent=self.root):
+            return
+        self.update_btn.configure(state="disabled")
+
+        def progress(pct):
+            self.q.put(("call", lambda: self.update_text.set(f"Downloading update … {pct:.0f} %")))
+
+        def done(_):
+            self.log(f"Updated to version {self.release.version}. Restarting …")
+            self.close()
+            updater.restart()
+
+        def failed(e):
+            self.update_btn.configure(state="normal")
+            self.update_text.set(f"Version {self.release.version} is available")
+            self.log(f"The update could not be installed ({e}). “What's new” opens the download page instead.")
+
+        self._in_background(lambda: updater.install(self.release, progress), done, failed)
 
     # ------------------------------------------------------------------ misc
     def choose_folder(self):
@@ -520,11 +801,15 @@ class App:
             core.save_settings(self.settings)
 
     def close(self):
-        self.pending.clear()
-        if self.job:
-            self.job.cancel()
+        self.closed = True
+        self.jobs.save()  # what is still waiting or running is offered again next time
+        self.player.stop()
         try:
             self.root.after_cancel(self._poll_id)
         except Exception:
             pass
+        self.root.withdraw()
+        if self.job:
+            self.job.cancel()
+            self.worker.join(timeout=5)  # lets it delete the unfinished file
         self.root.destroy()
