@@ -185,7 +185,8 @@ git push origin v1.2.0
 
 The workflow runs the tests, downloads the newest stable LGPL FFmpeg build from
 [BtbN/FFmpeg-Builds](https://github.com/BtbN/FFmpeg-Builds) (checksum-verified),
-adds new concerts to the bundled catalogue, builds the exe with version info, checks that it starts, and publishes a release with
+adds new concerts to the bundled catalogue, builds the exe with version info, checks that it starts, scans it with
+[VirusTotal](https://www.virustotal.com/) (repository secret `VT_API_KEY`; optional, the result is linked in the release), and publishes a release with
 the exe, its SHA-256 checksum and the FFmpeg license. Tags with a `-` (e.g. `v1.1.0-beta.1`)
 become pre-releases. Running the workflow manually builds a test exe as an artifact only.
 

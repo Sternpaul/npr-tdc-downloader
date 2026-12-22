@@ -17,7 +17,7 @@ concurrency:
 jobs:
   build:
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     defaults:
       run:
         shell: pwsh
@@ -104,10 +104,24 @@ jobs:
             dist/NPR-TDC-Downloader.exe.sha256
             dist/ffmpeg-LICENSE.txt
 
+      - name: Virus scan (VirusTotal; informs, never blocks)
+        id: scan
+        continue-on-error: true
+        timeout-minutes: 15
+        env:
+          VT_API_KEY: ${{ secrets.VT_API_KEY }}
+        run: |
+          [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+          $line = (python tools/virustotal.py dist/NPR-TDC-Downloader.exe) -join " "
+          "line=$line" >> $env:GITHUB_OUTPUT
+          $line >> $env:GITHUB_STEP_SUMMARY
+          Write-Host $line
+
       - name: Write release notes
         if: github.ref_type == 'tag'
         env:
           FFMPEG_NAME: ${{ steps.ffmpeg.outputs.name }}
+          SCAN: ${{ steps.scan.outputs.line }}
         run: |
           $tag = $env:GITHUB_REF_NAME
           [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
@@ -122,6 +136,7 @@ jobs:
           Bundled FFmpeg: `{ffmpeg}` (LGPL, see `ffmpeg-LICENSE.txt`).
           '@
           $download = $download.Replace("{repo}", $env:GITHUB_REPOSITORY).Replace("{tag}", $tag).Replace("{ffmpeg}", $env:FFMPEG_NAME)
+          if ($env:SCAN) { $download += "`n`n$env:SCAN" }
           "$new`n$download" | Out-File -Encoding utf8 release-notes.md
           Get-Content release-notes.md
 
