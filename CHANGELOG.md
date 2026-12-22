@@ -3,6 +3,10 @@
 The section of a version becomes the "What's new" text of its GitHub release
 (see `tools/release_notes.py`). Add it before pushing the tag.
 
+## 2.1.2
+
+- Concerts with unusual letters in their link (Yeиdry) can be opened.
+
 ## 2.1.1
 
 - **New Sound column in the catalogue:** see how good NPR's own sound is before you download, e.g. "317 kbps",

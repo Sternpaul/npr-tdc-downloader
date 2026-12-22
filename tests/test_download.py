@@ -2,6 +2,7 @@
 import sys
 import tempfile
 import unittest
+import urllib.parse
 from pathlib import Path
 from unittest import mock
 
@@ -69,6 +70,18 @@ class DownloadLoop(unittest.TestCase):
         out, files, calls, _ = self.run_job([(1, 0), (0, 1092.5)])
         self.assertEqual(calls, 2)
         self.assertEqual(files, ["Jungle - Tiny Desk Concert.m4a"])
+
+
+class Fetch(unittest.TestCase):
+    def test_links_with_other_letters(self):
+        with mock.patch.object(m.urllib.request, "urlopen") as net:
+            net.return_value.__enter__.return_value.read.return_value = b"ok"
+            for link, sent in (("https://x.org/ye\u0438dry?a=1&b=2", "https://x.org/ye%D0%B8dry?a=1&b=2"),
+                               ("https://x.org/a%20b/(c)~d", None)):
+                m.fetch(link)
+                self.assertEqual(urllib.parse.unquote(net.call_args[0][0].full_url), urllib.parse.unquote(link))
+                if sent:
+                    self.assertEqual(net.call_args[0][0].full_url, sent)
 
 
 class RawOriginals(unittest.TestCase):

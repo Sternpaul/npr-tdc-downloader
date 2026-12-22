@@ -90,7 +90,7 @@ def newer(items, done, fetch=core.fetch, measure=audio_kbps):
             print(f"  {url}: {type(err).__name__} {err}", flush=True)
             return url, None
         if e:
-            e["kbps"] = measure(e)
+            e["kbps"] = measure(e) or measure(e)  # may time out once
         return url, e
     todo = [i["url"] for i in items if "/g-s1-" in i["url"] and not (done.get(i["url"]) or {}).get("kbps")]
     changed = []

@@ -73,7 +73,7 @@ FORMAT_BY_KEY = {f.key: f for f in FORMATS}
 def fetch(url, binary=False, timeout=60, tries=3):
     for attempt in range(tries):
         try:
-            req = urllib.request.Request(url, headers=UA)
+            req = urllib.request.Request(quote_url(url), headers=UA)  # some links have letters like "и"
             with urllib.request.urlopen(req, timeout=timeout) as r:
                 data = r.read()
             return data if binary else data.decode("utf-8", "replace")
