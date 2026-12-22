@@ -322,6 +322,8 @@ class App:
             names = ", ".join(f"{i['artist']} ({i['date']})" for i in new[:8])
             more = f" and {n - 8} more" if n > 8 else ""
             self.log(f"Catalogue updated: {n} new concert{'s' if n != 1 else ''} – {names}{more}.")
+        if not err and self.catalogue.note:
+            self.log(f"Catalogue: {self.catalogue.note}. Missing concerts can still be downloaded by pasting their link.")
         self.render_catalogue()
 
     def filtered_items(self):

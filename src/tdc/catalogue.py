@@ -1,10 +1,13 @@
-"""Discover all Tiny Desk concerts from NPR's archive pages.
+"""Discover all Tiny Desk concerts from NPR's RSS feed and archive pages.
 
 https://www.npr.org/series/tiny-desk-concerts/archive?date=MM-DD-YYYY lists the
 15 most recent concerts published on or before that date (newest first). We
 page backwards with that date as a cursor. A full scan runs one cursor per
-year in parallel; an update only walks back from today until it meets
-concerts it already knows.
+year in parallel.
+
+NPR may refuse automated access to the archive (HTTP 403), so updates read the
+series' public RSS feed instead. It only holds the 10 newest concerts: if none
+of them is known yet, there may be a gap, and only then the archive is tried.
 """
 from __future__ import annotations
 
@@ -12,12 +15,16 @@ import html as htmllib
 import json
 import os
 import re
+import urllib.error
+import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import date, datetime, timedelta
+from email.utils import parsedate_to_datetime
 
 from . import core
 
 ARCHIVE = "https://www.npr.org/series/tiny-desk-concerts/archive"
+FEED = "https://feeds.npr.org/92071316/rss.xml"  # NPR series "Tiny Desk"
 FIRST_YEAR = 2008
 CACHE = "catalogue.json"
 SEED = "catalogue-seed.json"
@@ -48,6 +55,24 @@ def parse_archive(html):
         items.append({"url": t.group(1).strip(), "artist": _text(t.group(2)),
                       "date": d.group(1), "teaser": teaser})
     return items
+
+
+def parse_feed(xml):
+    """Return the same items as parse_archive for the series' RSS feed."""
+    items = []
+    for node in ET.fromstring(xml).iter("item"):
+        url, title, pub = (node.findtext(k, "").strip() for k in ("link", "title", "pubDate"))
+        if not url or not title or not pub:
+            continue
+        artist, rest = core.split_artist(title)
+        items.append({"url": url, "artist": artist or rest,
+                      "date": parsedate_to_datetime(pub).date().isoformat(),
+                      "teaser": _text(node.findtext("description", ""))})
+    return items
+
+
+def fetch_feed():
+    return parse_feed(core.fetch(FEED, binary=True, timeout=30))
 
 
 def fetch_page(cursor: date):
@@ -107,18 +132,30 @@ def sort_items(items):
     return sorted(items, key=lambda i: (i["date"], i["artist"].lower()), reverse=True)
 
 
+def seed_path():
+    if core.FROZEN:
+        return os.path.join(core.BUNDLE_DIR, SEED)
+    return os.path.join(os.path.dirname(__file__), "..", "..", "assets", SEED)
+
+
+def read_seed(path=None):
+    try:
+        with open(path or seed_path(), encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return {}
+
+
 class Catalogue:
-    def __init__(self):
-        data = core.load_json(CACHE, {})
-        if not data.get("items"):  # first start: use the snapshot bundled with the exe
-            try:
-                with open(os.path.join(core.BUNDLE_DIR, SEED), encoding="utf-8") as f:
-                    data = json.load(f)
-            except Exception:
-                data = {}
+    def __init__(self, data=None):
+        if data is None:
+            data = core.load_json(CACHE, {})
+            if not data.get("items"):  # first start: use the list bundled with the app
+                data = read_seed()     # (a list the user already has is never replaced)
         self.items = data.get("items", [])
         self.updated = data.get("updated")
         self.complete = data.get("complete", False)
+        self.note = None  # what the last refresh could not cover
 
     def age_hours(self):
         try:
@@ -126,29 +163,55 @@ class Catalogue:
         except (TypeError, ValueError):
             return None
 
-    def refresh(self, progress=lambda msg: None):
-        """Full scan the first time, afterwards only fetch new concerts. Returns the new items."""
+    def refresh(self, progress=lambda msg: None, save=True):
+        """Full scan the first time, afterwards only fetch new concerts. Returns the new items.
+
+        Sets `note` if NPR refused the archive and concerts may be missing.
+        """
+        self.note = None
         known = {i["url"]: i for i in self.items}
         if self.complete and known:
             progress("Checking for new concerts …")
-            new = update_scan(known)
+            feed = fetch_feed()
+            new = {i["url"]: i for i in feed if i["url"] not in known}
+            if feed and len(new) == len(feed):  # no overlap: the feed may not reach back far enough
+                try:
+                    new.update(update_scan(known))
+                except urllib.error.HTTPError as e:
+                    self.note = (f"concerts published between {max(i['date'] for i in known.values())} and "
+                                 f"{min(i['date'] for i in feed)} may be missing, because NPR's feed only lists "
+                                 f"the newest {len(feed)} and its archive refused access (HTTP {e.code})")
         else:
-            new = {u: i for u, i in full_scan(progress).items() if u not in known}
-            self.complete = True
+            try:
+                found = full_scan(progress)
+                self.complete = True
+            except urllib.error.HTTPError as e:
+                found = {i["url"]: i for i in fetch_feed()}
+                self.note = f"only the newest concerts are listed, because NPR's archive refused access (HTTP {e.code})"
+            new = {u: i for u, i in found.items() if u not in known}
         known.update(new)
         self.items = sort_items(known.values())
         self.updated = datetime.now().isoformat(timespec="seconds")
-        core.save_json(CACHE, self.as_dict())
+        if save:
+            core.save_json(CACHE, self.as_dict())
         return sort_items(new.values())
 
     def as_dict(self):
         return {"updated": self.updated, "complete": self.complete, "items": self.items}
 
 
-def write_seed(path, progress=print):
-    """Full scan into a JSON file that build.py bundles into the exe."""
-    items = sort_items(full_scan(progress).values())
-    data = {"updated": datetime.now().isoformat(timespec="seconds"), "complete": True, "items": items}
-    with open(path, "w", encoding="utf-8") as f:
-        json.dump(data, f, ensure_ascii=False, separators=(",", ":"))
-    return len(items)
+def update_seed(path=None, progress=print):
+    """Add new concerts to the bundled list (build.py --catalogue). Returns (total, note)."""
+    path = path or seed_path()
+    cat = Catalogue(read_seed(path))
+    cat.refresh(progress, save=False)
+    write_seed(path, cat.as_dict())
+    return len(cat.items), cat.note
+
+
+def write_seed(path, data):
+    """One concert per line, so that updates give readable diffs."""
+    rows = ",\n".join(json.dumps(i, ensure_ascii=False) for i in data["items"])
+    head = json.dumps({k: v for k, v in data.items() if k != "items"})[:-1]
+    with open(path, "w", encoding="utf-8", newline="\n") as f:
+        f.write(f'{head}, "items": [\n{rows}\n]}}\n')

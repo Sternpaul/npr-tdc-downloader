@@ -1,8 +1,11 @@
 """Offline tests for the archive scan and the older-page source detection."""
 import sys
+import tempfile
 import unittest
+import urllib.error
 from datetime import date, timedelta
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 from tdc import catalogue as c  # noqa: E402
@@ -73,6 +76,81 @@ class Archive(unittest.TestCase):
         known = {i["url"]: i for i in items if i["date"] < "2024-10-01"}
         new = c.update_scan(known, today=date(2024, 12, 31), get=fake_archive(items))
         self.assertEqual(set(new), {i["url"] for i in items if i["date"] >= "2024-10-01"})
+
+
+FEED_XML = """<?xml version="1.0" encoding="UTF-8"?><rss version="2.0"><channel><title>NPR Series: Tiny Desk</title>
+<item><title>Gracie&apos;s Corner: Tiny Desk Concert</title><description>Fun &amp;amp; games.</description>
+<pubDate>Mon, 16 Nov 2026 23:30:00 -0500</pubDate><link>https://x/gracie</link></item>
+<item><title>No link</title><pubDate>Mon, 16 Nov 2026 05:00:00 -0500</pubDate></item>
+</channel></rss>""".encode()
+
+
+class Refresh(unittest.TestCase):
+    def refresh(self, known, feed, archive, complete=True):
+        def blocked(*a, **k):
+            raise urllib.error.HTTPError("u", 403, "Forbidden", {}, None)
+        cat = c.Catalogue.__new__(c.Catalogue)
+        cat.items, cat.complete, cat.updated, cat.note = known, complete, None, None
+        scan = blocked if archive is None else lambda *a, **k: {i["url"]: i for i in archive}
+        with mock.patch.object(c, "fetch_feed", lambda: feed), mock.patch.object(c, "update_scan", scan), \
+                mock.patch.object(c, "full_scan", scan), mock.patch.object(c.core, "save_json"):
+            return cat, cat.refresh()
+
+    def test_parse_feed(self):
+        self.assertEqual(c.parse_feed(FEED_XML), [
+            {"url": "https://x/gracie", "artist": "Gracie's Corner", "date": "2026-11-16", "teaser": "Fun & games."}])
+
+    def test_feed_overlap_needs_no_archive(self):
+        items = make_items(date(2026, 1, 1), date(2026, 1, 10))
+        cat, new = self.refresh(items[:2], items[1:], None)
+        self.assertEqual(len(new), 2)
+        self.assertIsNone(cat.note)
+
+    def test_gap_with_blocked_archive_is_reported(self):
+        items = make_items(date(2026, 1, 1), date(2026, 1, 10))
+        cat, new = self.refresh(items[:1], items[2:], None)
+        self.assertEqual(len(new), 2)
+        self.assertIn("between 2026-01-01 and 2026-01-07", cat.note)
+
+    def test_gap_filled_from_archive(self):
+        items = make_items(date(2026, 1, 1), date(2026, 1, 10))
+        cat, new = self.refresh(items[:1], items[2:], items[1:])
+        self.assertEqual(len(new), 3)
+        self.assertIsNone(cat.note)
+
+    def test_first_scan_blocked_falls_back_to_feed(self):
+        items = make_items(date(2026, 1, 1), date(2026, 1, 10))
+        cat, new = self.refresh([], items, None, complete=False)
+        self.assertEqual(len(new), 4)
+        self.assertFalse(cat.complete)
+        self.assertIn("403", cat.note)
+
+
+class Seed(unittest.TestCase):
+    def load(self, saved):
+        with mock.patch.object(c.core, "load_json", lambda name, default: saved):
+            return c.Catalogue()
+
+    def test_new_user_gets_bundled_list(self):
+        cat = self.load({})
+        self.assertTrue(cat.complete)
+        self.assertGreater(len(cat.items), 1800)
+        self.assertEqual(len({i["url"] for i in cat.items}), len(cat.items))
+        self.assertEqual(cat.items, c.sort_items(cat.items))
+
+    def test_existing_list_is_kept(self):
+        mine = make_items(date(2026, 1, 1), date(2026, 1, 10))
+        self.assertEqual(self.load({"items": mine, "complete": True}).items, mine)
+
+    def test_update_seed(self):
+        items = c.sort_items(make_items(date(2026, 1, 1), date(2026, 1, 10)))
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(c, "fetch_feed", lambda: items), \
+                mock.patch.object(c.core, "save_json") as save:
+            path = Path(d) / "seed.json"
+            c.write_seed(path, {"updated": None, "complete": True, "items": items[2:]})
+            self.assertEqual(c.update_seed(path, progress=lambda m: None), (4, None))
+            self.assertEqual(c.read_seed(path)["items"], items)
+            save.assert_not_called()  # building must not touch the developer's own list
 
 
 class OlderPages(unittest.TestCase):
