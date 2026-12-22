@@ -8,6 +8,8 @@ year in parallel.
 NPR may refuse automated access to the archive (HTTP 403), so updates read the
 series' public RSS feed instead. It only holds the 10 newest concerts: if none
 of them is known yet, there may be a gap, and only then the archive is tried.
+To keep such gaps rare, a weekly GitHub action adds new concerts to
+assets/catalogue-seed.json, and the app merges that shared list first.
 """
 from __future__ import annotations
 
@@ -25,6 +27,7 @@ from . import core
 
 ARCHIVE = "https://www.npr.org/series/tiny-desk-concerts/archive"
 FEED = "https://feeds.npr.org/92071316/rss.xml"  # NPR series "Tiny Desk"
+SHARED = "https://raw.githubusercontent.com/Sternpaul/npr-tdc-downloader/main/assets/catalogue-seed.json"
 FIRST_YEAR = 2008
 CACHE = "catalogue.json"
 SEED = "catalogue-seed.json"
@@ -73,6 +76,18 @@ def parse_feed(xml):
 
 def fetch_feed():
     return parse_feed(core.fetch(FEED, binary=True, timeout=30))
+
+
+def fetch_shared():
+    """The list kept up to date on GitHub: ({url: item}, complete)."""
+    data = json.loads(core.fetch(SHARED, timeout=20, tries=2))
+    items = {}
+    for i in data["items"]:
+        item = {k: i[k] for k in ("url", "artist", "date", "teaser")}
+        if all(isinstance(v, str) for v in item.values()) and item["url"].startswith("https://www.npr.org/"):
+            date.fromisoformat(item["date"])
+            items[item["url"]] = item
+    return items, bool(items) and data.get("complete") is True
 
 
 def fetch_page(cursor: date):
@@ -163,33 +178,50 @@ class Catalogue:
         except (TypeError, ValueError):
             return None
 
-    def refresh(self, progress=lambda msg: None, save=True):
-        """Full scan the first time, afterwards only fetch new concerts. Returns the new items.
+    def refresh(self, progress=lambda msg: None, save=True, shared=True):
+        """Add concerts that are not listed yet; existing entries are never changed. Returns the new items.
 
-        Sets `note` if NPR refused the archive and concerts may be missing.
+        Reads the shared list on GitHub, then NPR's feed for anything newer. Either may
+        fail. Sets `note` if concerts may be missing.
         """
         self.note = None
-        known = {i["url"]: i for i in self.items}
-        if self.complete and known:
-            progress("Checking for new concerts …")
-            feed = fetch_feed()
-            new = {i["url"]: i for i in feed if i["url"] not in known}
-            if feed and len(new) == len(feed):  # no overlap: the feed may not reach back far enough
+        old = {i["url"]: i for i in self.items}
+        known, complete, got_shared = dict(old), self.complete, False
+        progress("Checking for new concerts …")
+        if shared:
+            try:
+                items, all_there = fetch_shared()
+                known = {**items, **known}
+                complete = complete or all_there
+                got_shared = bool(items)
+            except Exception:
+                pass  # offline or GitHub unavailable: NPR's feed is enough most of the time
+        if complete and known:
+            try:
+                feed = fetch_feed()
+            except Exception as e:
+                if not got_shared:
+                    raise
+                feed = []
+                self.note = f"the very newest concerts may be missing, because NPR's feed could not be read ({e})"
+            fresh = {i["url"]: i for i in feed if i["url"] not in known}
+            if feed and len(fresh) == len(feed):  # no overlap: the feed may not reach back far enough
                 try:
-                    new.update(update_scan(known))
+                    fresh.update(update_scan(known))
                 except urllib.error.HTTPError as e:
                     self.note = (f"concerts published between {max(i['date'] for i in known.values())} and "
                                  f"{min(i['date'] for i in feed)} may be missing, because NPR's feed only lists "
                                  f"the newest {len(feed)} and its archive refused access (HTTP {e.code})")
         else:
             try:
-                found = full_scan(progress)
-                self.complete = True
+                fresh = full_scan(progress)
+                complete = True
             except urllib.error.HTTPError as e:
-                found = {i["url"]: i for i in fetch_feed()}
+                fresh = {i["url"]: i for i in fetch_feed()}
                 self.note = f"only the newest concerts are listed, because NPR's archive refused access (HTTP {e.code})"
-            new = {u: i for u, i in found.items() if u not in known}
-        known.update(new)
+        self.complete = complete
+        known = {**fresh, **known}
+        new = {u: i for u, i in known.items() if u not in old}
         self.items = sort_items(known.values())
         self.updated = datetime.now().isoformat(timespec="seconds")
         if save:
@@ -201,12 +233,16 @@ class Catalogue:
 
 
 def update_seed(path=None, progress=print):
-    """Add new concerts to the bundled list (build.py --catalogue). Returns (total, note)."""
+    """Add new concerts to the bundled list (weekly GitHub action, build.py --catalogue).
+
+    Leaves the file alone if there are none. Returns (new items, total, note).
+    """
     path = path or seed_path()
     cat = Catalogue(read_seed(path))
-    cat.refresh(progress, save=False)
-    write_seed(path, cat.as_dict())
-    return len(cat.items), cat.note
+    new = cat.refresh(progress, save=False, shared=False)
+    if new:
+        write_seed(path, cat.as_dict())
+    return new, len(cat.items), cat.note
 
 
 def write_seed(path, data):

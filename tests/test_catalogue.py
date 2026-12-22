@@ -86,13 +86,22 @@ FEED_XML = """<?xml version="1.0" encoding="UTF-8"?><rss version="2.0"><channel>
 
 
 class Refresh(unittest.TestCase):
-    def refresh(self, known, feed, archive, complete=True):
+    def refresh(self, known, feed, archive, complete=True, shared=None):
         def blocked(*a, **k):
             raise urllib.error.HTTPError("u", 403, "Forbidden", {}, None)
         cat = c.Catalogue.__new__(c.Catalogue)
         cat.items, cat.complete, cat.updated, cat.note = known, complete, None, None
         scan = blocked if archive is None else lambda *a, **k: {i["url"]: i for i in archive}
-        with mock.patch.object(c, "fetch_feed", lambda: feed), mock.patch.object(c, "update_scan", scan), \
+        def fetch_shared():
+            if shared is None:
+                raise OSError("offline")
+            return {i["url"]: i for i in shared}, True
+
+        def fetch_feed():
+            if feed is None:
+                raise OSError("feed down")
+            return feed
+        with mock.patch.object(c, "fetch_feed", fetch_feed), mock.patch.object(c, "fetch_shared", fetch_shared), mock.patch.object(c, "update_scan", scan), \
                 mock.patch.object(c, "full_scan", scan), mock.patch.object(c.core, "save_json"):
             return cat, cat.refresh()
 
@@ -117,6 +126,37 @@ class Refresh(unittest.TestCase):
         cat, new = self.refresh(items[:1], items[2:], items[1:])
         self.assertEqual(len(new), 3)
         self.assertIsNone(cat.note)
+
+    def test_shared_list_fills_gap_and_keeps_own_entries(self):
+        items = make_items(date(2026, 1, 1), date(2026, 1, 20))
+        mine = [{**items[0], "artist": "Mine"}, {**items[0], "url": "only-mine"}]
+        cat, new = self.refresh(mine, items[4:], None, shared=items[:5])
+        self.assertEqual({i["url"] for i in new}, {i["url"] for i in items[1:]})
+        self.assertEqual({i["url"] for i in cat.items}, {i["url"] for i in items} | {"only-mine"})
+        self.assertIn("Mine", [i["artist"] for i in cat.items])
+        self.assertIsNone(cat.note)
+
+    def test_feed_down_but_shared_list_there(self):
+        items = make_items(date(2026, 1, 1), date(2026, 1, 10))
+        cat, new = self.refresh(items[:1], None, None, shared=items)
+        self.assertEqual(len(new), 3)
+        self.assertIn("feed down", cat.note)
+
+    def test_everything_down_is_an_error(self):
+        with self.assertRaises(OSError):
+            self.refresh(make_items(date(2026, 1, 1), date(2026, 1, 10)), None, None)
+
+    def test_shared_list_completes_an_incomplete_one(self):
+        items = make_items(date(2026, 1, 1), date(2026, 1, 10))
+        cat, new = self.refresh([], items[2:], None, complete=False, shared=items)
+        self.assertTrue(cat.complete)
+        self.assertEqual(len(new), 4)
+
+    def test_shared_list_only_accepts_npr_links(self):
+        good = {"url": "https://www.npr.org/a", "artist": "A", "date": "2026-01-01", "teaser": ""}
+        text = c.json.dumps({"complete": True, "items": [good, {**good, "url": "https://evil.example/a"}]})
+        with mock.patch.object(c.core, "fetch", lambda *a, **k: text):
+            self.assertEqual(c.fetch_shared(), ({good["url"]: good}, True))
 
     def test_first_scan_blocked_falls_back_to_feed(self):
         items = make_items(date(2026, 1, 1), date(2026, 1, 10))
@@ -148,8 +188,12 @@ class Seed(unittest.TestCase):
                 mock.patch.object(c.core, "save_json") as save:
             path = Path(d) / "seed.json"
             c.write_seed(path, {"updated": None, "complete": True, "items": items[2:]})
-            self.assertEqual(c.update_seed(path, progress=lambda m: None), (4, None))
+            new, total, note = c.update_seed(path, progress=lambda m: None)
+            self.assertEqual((new, total, note), (items[:2], 4, None))
             self.assertEqual(c.read_seed(path)["items"], items)
+            before = path.read_bytes()
+            self.assertEqual(c.update_seed(path, progress=lambda m: None)[0], [])
+            self.assertEqual(path.read_bytes(), before)  # nothing new: no change to commit
             save.assert_not_called()  # building must not touch the developer's own list
 
 

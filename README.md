@@ -120,9 +120,11 @@ start. It is only used if you have no saved list yet; an update never replaces y
 every start and when you click **Refresh** and writes the result to the log, e.g.
 *Catalogue updated: 2 new concerts – Fat Joe (2026-11-05), Jungle (2026-11-02).*
 
-These checks use NPR's public RSS feed (`feeds.npr.org/92071316/rss.xml`), which lists the 10 newest
-concerts. If more than that appeared since the last check, the app also tries the archive pages. NPR
-may refuse those (HTTP 403); the log then says which dates may be incomplete.
+Each check first merges the list kept in this repository, then reads NPR's public RSS feed
+(`feeds.npr.org/92071316/rss.xml`, the 10 newest concerts) for anything newer. A weekly GitHub action
+(`.github/workflows/catalogue.yml`) adds new concerts to the repository's list, so nothing is lost if
+you don't open the app for months. If there is still a gap, the app tries NPR's archive pages. NPR may
+refuse those (HTTP 403); the log then says which dates may be incomplete.
 
 The **Saved** column comes from the app's download history: every finished download is recorded
 with its file path, and a concert counts as saved while that file still exists. Files from

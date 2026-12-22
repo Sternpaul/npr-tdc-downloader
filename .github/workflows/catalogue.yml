@@ -1,0 +1,40 @@
+name: Update catalogue
+
+# Weekly: adds new concerts from NPR's RSS feed to assets/catalogue-seed.json.
+# The app reads that file from main. Commits only if there is something new.
+on:
+  schedule:
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+  push:
+    paths: [".github/workflows/catalogue.yml", "tools/update_catalogue.py"]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: catalogue-${{ github.ref }}
+
+jobs:
+  update:
+    if: github.ref_type == 'branch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+
+      - name: Add new concerts
+        run: python tools/update_catalogue.py
+
+      - name: Commit
+        run: |
+          if git diff --quiet -- assets/catalogue-seed.json; then echo "Nothing new"; exit 0; fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "Update catalogue" -- assets/catalogue-seed.json
+          git pull --rebase
+          git push

@@ -64,7 +64,7 @@ def main():
     seed = ROOT / "assets" / SEED
     if a.catalogue:
         try:
-            n, note = update_seed(seed, progress=lambda m: print("  " + m, flush=True))
+            _, n, note = update_seed(seed, progress=lambda m: print("  " + m, flush=True))
             print(f"bundled catalogue: {n} concerts")
             if note:
                 print(f"WARNING: {note}")
