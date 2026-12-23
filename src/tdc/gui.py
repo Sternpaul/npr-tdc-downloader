@@ -326,7 +326,10 @@ class App:
         self.seek.bind("<Button-1>", self._seek_start)
         self.seek.bind("<B1-Motion>", self._seek_move)
         self.seek.bind("<ButtonRelease-1>", self._seek_end)
-        ttk.Button(pl, text="Stop", width=8, command=self.stop_listening).grid(row=0, column=3, padx=(10, 0))
+        ttk.Button(pl, text="Stop", width=8, command=self.stop_listening).grid(row=0, column=4, padx=(10, 0))
+        self.direct = tk.BooleanVar(value=bool(self.settings.get("direct")))
+        ttk.Checkbutton(pl, text="Direct to DAC", variable=self.direct,
+                        command=self.toggle_direct).grid(row=0, column=3, padx=(10, 0))
         pl.grid_remove()
 
     def _build_queue(self, f):
@@ -602,9 +605,13 @@ class App:
         if url == self.listening:
             self.player.toggle_pause()
             return
+        self._start_listening(url)
+
+    def _start_listening(self, url, start=0.0):
         self.player.stop()
         it = self.items_by_url[url]
         self.listening, self.listen_name = url, it["artist"]
+        direct = self.direct.get()
         self.listen_id += 1
         this = self.listen_id
         self.finding = True
@@ -612,7 +619,9 @@ class App:
         def ready(source):
             if this == self.listen_id:
                 self.finding = False
-                self.player.play(source)
+                self.player.play({**source, "direct": direct}, start)
+                if direct and not source.get("rate"):
+                    self.log("NPR has no file of its own for this concert – playing the normal preview.")
 
         def failed(e):
             if this == self.listen_id:
@@ -620,9 +629,24 @@ class App:
                 self.stop_listening()
                 self.teaser.set("No preview available – see the log below.")
 
-        self.seek.set(0)
+        if not start:
+            self.seek.set(0)
         self.player_box.grid()
-        self._in_background(lambda: core.preview_source(url, it), ready, failed)
+        find = core.original_source if direct else core.preview_source
+        self._in_background(lambda: find(url, it), ready, failed)
+
+    def toggle_direct(self):
+        on = self.direct.get()
+        if on and not messagebox.askokcancel(core.APP_NAME, (
+                "Plays NPR's original file and sends it to your sound device unchanged, at its own sample rate.\n\n"
+                "Turn down your amplifier or headphones first: the Windows volume may have no effect.\n\n"
+                "Other programs have no sound on this device while you listen."), parent=self.root):
+            self.direct.set(False)
+            return
+        self.settings["direct"] = on
+        core.save_settings(self.settings)
+        if self.listening:
+            self._start_listening(self.listening, self.player.position)
 
     def stop_listening(self):
         self.listen_id += 1
@@ -650,6 +674,9 @@ class App:
         if not self.listening:
             return
         p = self.player
+        if p.refused:
+            self.log(f"Direct to DAC is not possible: {p.refused}. Playing through Windows instead.")
+            p.refused = ""
         if not self.finding and p.state in ("stopped", "error"):
             if p.state == "error":
                 self.log(f"Preview stopped: {p.error}.")
@@ -660,7 +687,8 @@ class App:
             self.play_text.set(f"{self.listen_name}  ·  loading …")
             return
         pos = self.seek.get() * p.duration if self.dragging else p.position
-        self.play_text.set(f"{self.listen_name}  ·  {fmt_time(pos)}" + (f" / {fmt_time(p.duration)}" if p.duration else ""))
+        self.play_text.set(f"{self.listen_name}  ·  {fmt_time(pos)}" + (f" / {fmt_time(p.duration)}" if p.duration else "")
+                           + (f"  ·  {p.output}" if p.output else ""))
         if p.duration and not self.dragging:
             self.seek.set(min(1, pos / p.duration))
 

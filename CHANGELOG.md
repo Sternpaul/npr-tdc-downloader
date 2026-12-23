@@ -3,6 +3,13 @@
 The section of a version becomes the "What's new" text of its GitHub release
 (see `tools/release_notes.py`). Add it before pushing the tag.
 
+## 2.2.0
+
+- **Direct to DAC:** a new switch next to the player. It plays NPR's original file instead of a small preview, and sends it to
+  your sound device at its own sample rate, without Windows converting it. The player shows what is sent, e.g. "48 kHz, 24 bit".
+  Turn your amplifier down first, because the Windows volume may have no effect. Other programs are silent meanwhile.
+- Skipping also works for older concerts whose length NPR does not state.
+
 ## 2.1.4
 
 - Skipping to another place while listening works. It always jumped back to the beginning.

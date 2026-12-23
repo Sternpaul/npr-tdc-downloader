@@ -36,7 +36,7 @@ def upload(path, key):
 
 
 def wait_for(analysis, key, sleep=time.sleep, call=call):
-    """Result counts, or None if the scan takes too long."""
+    """Result counts and "alarms" ({scanner: what it says}), or None if the scan takes too long."""
     for _ in range(MAX_WAIT // PAUSE):
         sleep(PAUSE)
         try:
@@ -45,7 +45,9 @@ def wait_for(analysis, key, sleep=time.sleep, call=call):
             print(f"VirusTotal: {type(e).__name__}, trying again", file=sys.stderr)
             continue
         if a["status"] == "completed":
-            return a["stats"]
+            alarms = {n: r.get("result") or "suspicious" for n, r in (a.get("results") or {}).items()
+                      if r.get("category") in ("malicious", "suspicious")}
+            return {**a["stats"], "alarms": alarms}
     return None
 
 
@@ -55,7 +57,11 @@ def line(sha256, stats):
         return f"Virus scan: still running when this was published, see the {link}."
     bad = stats.get("malicious", 0) + stats.get("suspicious", 0)
     total = bad + stats.get("undetected", 0) + stats.get("harmless", 0)
-    text = f"Virus scan: {bad} of {total} scanners raised an alarm, see the {link}."
+    text = f"Virus scan: {bad} of {total} scanners raised an alarm"
+    alarms = stats.get("alarms") or {}
+    if alarms:
+        text += " (" + ", ".join(f"{n}: {r}" for n, r in sorted(alarms.items())) + ")"
+    text += f", see the {link}."
     return text + (" A few false alarms are common for small unsigned apps." if bad else "")
 
 

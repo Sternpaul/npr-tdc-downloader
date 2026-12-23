@@ -104,7 +104,7 @@ jobs:
             dist/NPR-TDC-Downloader.exe.sha256
             dist/ffmpeg-LICENSE.txt
 
-      - name: Virus scan (VirusTotal; informs, never blocks)
+      - name: Virus scan (VirusTotal; an alarm by Microsoft keeps the release a draft)
         id: scan
         continue-on-error: true
         timeout-minutes: 15
@@ -146,6 +146,8 @@ jobs:
         with:
           name: NPR Tiny Desk Downloader ${{ steps.ver.outputs.version }}
           body_path: release-notes.md
+          # Microsoft Defender is on every PC: do not offer a file it would delete, decide by hand instead
+          draft: ${{ contains(steps.scan.outputs.line, 'Microsoft:') }}
           prerelease: ${{ contains(github.ref_name, '-') }}
           files: |
             dist/NPR-TDC-Downloader.exe

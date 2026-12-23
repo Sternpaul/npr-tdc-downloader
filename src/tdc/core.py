@@ -506,16 +506,36 @@ def resolve(html, fmt):
 LOSSLESS_KBPS = 1000  # only uncompressed sound is above this
 
 
-def stream_codecs(url):
-    """(video codec, audio codec) of a file, "" where unknown. Reads only its header."""
+def _header(url):
+    """What ffmpeg says about a file, "" if it cannot be read. Reads only its header."""
     try:
-        r = subprocess.run([ffmpeg(), "-hide_banner", "-rw_timeout", "30000000", "-i", url],
-                           capture_output=True, text=True, encoding="utf-8", errors="replace",
-                           timeout=60, creationflags=NO_WINDOW)
+        return subprocess.run([ffmpeg(), "-hide_banner", "-rw_timeout", "30000000", "-i", url],
+                              capture_output=True, text=True, encoding="utf-8", errors="replace",
+                              timeout=60, creationflags=NO_WINDOW).stderr
     except (OSError, subprocess.TimeoutExpired):
-        return "", ""
-    found = [re.search(rf"Stream #\S+: {kind}: (\w+)", r.stderr) for kind in ("Video", "Audio")]
+        return ""
+
+
+def stream_codecs(url):
+    """(video codec, audio codec) of a file, "" where unknown."""
+    text = _header(url)
+    found = [re.search(rf"Stream #\S+: {kind}: (\w+)", text) for kind in ("Video", "Audio")]
     return tuple(f.group(1) if f else "" for f in found)
+
+
+def sound_details(text):
+    """{"rate", "bits", "duration"} from _header(), without what is unknown.
+
+    AAC and MP3 have no bit depth of their own; 24 bits keep all of what they decode to.
+    """
+    out = {}
+    m = re.search(r"Stream #\S+: Audio: .*?(\d+) Hz, [^,\n]+, (\w+)(?: \((\d+) bit\))?", text)
+    if m:
+        out = {"rate": int(m.group(1)), "bits": int(m.group(3) or (16 if m.group(2) in ("s16", "s16p") else 24))}
+    m = re.search(r"Duration: (\d+):(\d+):([\d.]+)", text)
+    if m:
+        out["duration"] = int(m.group(1)) * 3600 + int(m.group(2)) * 60 + float(m.group(3))
+    return out
 
 
 def usable_source(src, item, fmt, log=lambda m: None, kbps=None):
@@ -546,6 +566,25 @@ def usable_source(src, item, fmt, log=lambda m: None, kbps=None):
     return src, normal
 
 
+def original_source(url, concert):
+    """NPR's best file for listening, with its "rate" and "bits". The preview if there is no such file."""
+    audio = FORMAT_BY_KEY["audio"]
+    found = listed_media(url, audio)
+    src = found[1] if found else None
+    if not src:
+        try:
+            src = resolve(fetch(url), audio)[0]
+        except urllib.error.HTTPError as e:
+            if e.code not in REFUSED:
+                raise
+            found = archived_page(url, audio, sleep=lambda s: time.sleep(min(s, 5)))
+            src = found[1] if found else None
+    if not src:
+        return preview_source(url, concert)
+    details = sound_details(_header(src["file"]))
+    return {"file": src["file"], **details, "duration": src.get("duration") or details.get("duration") or 0}
+
+
 def preview_source(url, concert):
     """Small audio stream for listening: {"file", "duration", "headers"}."""
     concert = concert or youtube.concert_from_url(url)
@@ -559,7 +598,8 @@ def preview_source(url, concert):
         if found:
             html = f"cdn.jwplayer.com/players/{found[0]['jw']}" if "jw" in found[0] else ""
             if not html:
-                return found[1]
+                src = found[1]
+                return src if src["duration"] else {**src, **sound_details(_header(src["file"]))}
         else:
             found = archived_page(url, audio, sleep=lambda s: time.sleep(min(s, 5)))
             html = found[0] if found else ""

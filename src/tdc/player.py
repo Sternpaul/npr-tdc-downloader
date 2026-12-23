@@ -1,4 +1,4 @@
-"""Audio preview: ffmpeg decodes the stream, Windows' own waveOut plays it."""
+"""Audio preview: ffmpeg decodes the stream, Windows' own waveOut (or direct.py) plays it."""
 from __future__ import annotations
 
 import ctypes
@@ -8,11 +8,11 @@ import threading
 import time
 
 from . import core
+from .direct import DirectError, DirectSpeaker
 from .ffmpeg import ffmpeg
 
 RATE, FRAME = 44100, 4                  # 16 bit stereo
-CHUNK = RATE * FRAME // 5               # 0.2 s
-BUFFERS = 6
+BUFFERS = 6                             # of 0.2 s
 WHDR_DONE = 1
 
 
@@ -32,6 +32,8 @@ class _Header(ctypes.Structure):
 
 class _Speaker:
     """A waveOut device with a ring of buffers."""
+
+    rate, frame, container, buffers = RATE, FRAME, 16, BUFFERS
 
     def __init__(self):
         self.mm = ctypes.WinDLL("winmm")
@@ -82,6 +84,8 @@ class Player:
         self.filters = list(filters)  # extra ffmpeg arguments (tests play silently)
         self.source = None
         self.state, self.error, self.position = "stopped", "", 0.0
+        self.output = ""              # "48 kHz, 24 bit" while the sound goes straight to the device
+        self.refused = ""             # why it does not, although the source asked for it
         self._run = None
 
     @property
@@ -91,6 +95,7 @@ class Player:
     def play(self, source, start=0.0):
         self.stop()
         self.source, self.position, self.error = source, start, ""
+        self.output = self.refused = ""
         self.state = "loading"
         run = self._run = {"stop": threading.Event(), "paused": False, "proc": None}
         threading.Thread(target=self._work, args=(run, source, start), daemon=True).start()
@@ -113,24 +118,33 @@ class Player:
         self.state = "stopped"
 
     def _work(self, run, source, start):
-        speaker, paused, error = None, False, ""
+        speaker, paused, error, output, refused = None, False, "", "", ""
 
         def current():  # a newer play() or stop() takes over the public state
             return self._run is run
         try:
             headers = "".join(f"{k}: {v}\r\n" for k, v in (source.get("headers") or {}).items())
+            if source.get("rate") and source.get("direct"):
+                try:
+                    speaker = DirectSpeaker(source["rate"], source["bits"], source.get("device"))
+                    output = f"{speaker.rate / 1000:g} kHz, {speaker.valid} bit"
+                except DirectError as e:
+                    refused = str(e)
+            speaker = speaker or _Speaker()
+            if current():
+                self.output, self.refused = output, refused
             cmd = [ffmpeg(), "-hide_banner", "-loglevel", "error", "-nostdin",
                    *(["-headers", headers] if headers else []),
                    *(["-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "10",
                       "-rw_timeout", "30000000",
                       "-multiple_requests", "1"] if source["file"].startswith("http") else []),
                    "-ss", str(start), "-i", source["file"], "-map", "0:a:0", "-vn", *self.filters,
-                   "-f", "s16le", "-ac", "2", "-ar", str(RATE), "pipe:1"]
+                   "-f", f"s{speaker.container}le", "-ac", "2", "-ar", str(speaker.rate), "pipe:1"]
             run["proc"] = proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                                   stdin=subprocess.DEVNULL, creationflags=core.NO_WINDOW)
             if run["stop"].is_set():
                 proc.kill()
-            speaker = _Speaker()
+            chunk = speaker.rate // 5 * speaker.frame
             ended = False
             while not run["stop"].is_set():
                 if run["paused"] != paused:
@@ -138,21 +152,21 @@ class Player:
                     speaker.pause(paused)
                 queued = speaker.collect()
                 if current():
-                    self.position = start + speaker.played / (RATE * FRAME)
+                    self.position = start + speaker.played / (speaker.rate * speaker.frame)
+                    if speaker.played and self.state == "loading":
+                        self.state = "playing"
                 if ended and not queued:
                     break
-                if ended or paused or queued >= BUFFERS:
+                if ended or paused or queued >= speaker.buffers:
                     time.sleep(0.02)
                     continue
-                data = proc.stdout.read(CHUNK)
+                data = proc.stdout.read(chunk)
                 if not data:
-                    ended = True
+                    ended = speaker.finished = True
                     if not speaker.played and not queued:
                         error = "the stream could not be opened"
                     continue
                 speaker.write(data)
-                if current() and self.state == "loading":
-                    self.state = "playing"
         except Exception as e:
             error = str(e)
         finally:
