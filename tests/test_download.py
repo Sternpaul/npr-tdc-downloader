@@ -91,12 +91,13 @@ class RawOriginals(unittest.TestCase):
         {"label": "1080p", "type": "video/mp4", "filesize": 9, "file": "1080"},
         {"label": "Passthrough", "filesize": 1000, "file": "orig"}]}
 
-    def use(self, fmt, codecs):
+    def use(self, fmt, codecs, kbps=None):
         fmt = m.FORMAT_BY_KEY[fmt]
         with mock.patch.object(m, "jw_item", return_value=self.ITEM), \
                 mock.patch.object(m, "stream_codecs", return_value=codecs) as probe:
             src, item = m.resolve(HTML, fmt)
-            src, ext = m.usable_source(src, item, fmt)
+            src, ext = m.usable_source(src, item, fmt, kbps=kbps)
+        self.sound = src.get("sound", "copy")
         return src["file"], src["suffix"] + ext, probe.called
 
     def test_sound_is_kept_lossless(self):
@@ -106,6 +107,17 @@ class RawOriginals(unittest.TestCase):
         same_name = self.use("video1080", ("", ""))[1]
         for codecs in (("dvvideo", "pcm_s16le"), ("mpeg2video", "pcm_s16le")):
             self.assertEqual(self.use("video", codecs), ("1080", same_name, True))
+
+    def test_normal_picture_is_kept_with_lossless_sound(self):
+        self.assertEqual(self.use("video", ("h264", "pcm_s16le")), ("orig", ".mp4", True))
+        self.assertEqual(self.sound, "flac")
+
+    def test_measured_quality_helps_if_the_file_cannot_be_read(self):
+        self.assertEqual(self.use("audio", ("", ""), 1536), ("orig", ".flac", True))
+        self.assertEqual(self.sound, "flac")
+        self.assertEqual(self.use("video", ("", ""), 1536)[0], "1080")
+        self.assertEqual(self.use("audio", ("", ""), 317), ("orig", ".m4a", True))
+        self.assertEqual(self.sound, "copy")
 
     def test_normal_or_unknown_files_are_left_alone(self):
         for codecs in (("h264", "aac"), ("", "")):

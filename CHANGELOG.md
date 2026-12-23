@@ -5,6 +5,9 @@ The section of a version becomes the "What's new" text of its GitHub release
 
 ## 2.1.2
 
+- Four older concerts (Lightning Dust, Adam Arcuragi, The Low Anthem, Wye Oak) keep their original picture and lossless FLAC
+  sound when you download the video, instead of a smaller web version.
+- Raw studio files are also recognised if NPR's server answers slowly.
 - Concerts with unusual letters in their link (Yeиdry) can be opened.
 
 ## 2.1.1

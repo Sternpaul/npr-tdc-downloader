@@ -126,8 +126,9 @@ How good the sound is depends on what NPR kept. The **Sound** column in the cata
 | 2018 | 60 % 317 kbps, the rest about 112 – 130 kbps |
 | 2019 – today | 317 kbps |
 
-48 concerts exist as raw studio files with uncompressed sound. Their audio is saved as lossless `.flac`; for video
-the app takes NPR's largest normal MP4, because most players cannot open the raw file.
+48 concerts exist as raw studio files with uncompressed sound. Their audio is saved as lossless `.flac`. For video
+the app takes NPR's largest normal MP4, because most players cannot open the raw file; four of them have a normal picture, which
+is kept as it is, with lossless FLAC sound inside the `.mp4`.
 
 In all other cases audio and video are copied as-is (no re-encoding), so the result is exactly what NPR stores.
 

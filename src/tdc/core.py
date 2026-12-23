@@ -406,7 +406,7 @@ def sound_label(entry):
     kbps = (entry or {}).get("kbps")
     if not isinstance(kbps, (int, float)) or kbps <= 0:
         return ""
-    return "Lossless" if kbps > 1000 else f"{kbps:.0f} kbps"
+    return "Lossless" if kbps > LOSSLESS_KBPS else f"{kbps:.0f} kbps"
 
 
 GOOD_KBPS = 180  # clearly more than YouTube's ~130
@@ -503,6 +503,9 @@ def resolve(html, fmt):
     return None, None
 
 
+LOSSLESS_KBPS = 1000  # only uncompressed sound is above this
+
+
 def stream_codecs(url):
     """(video codec, audio codec) of a file, "" where unknown. Reads only its header."""
     try:
@@ -515,11 +518,12 @@ def stream_codecs(url):
     return tuple(f.group(1) if f else "" for f in found)
 
 
-def usable_source(src, item, fmt, log=lambda m: None):
-    """(source, file ending) that players can open.
+def usable_source(src, item, fmt, log=lambda m: None, kbps=None):
+    """(source, file ending) that players can open. `kbps` is the measured sound quality, if known.
 
     About 50 original uploads are raw camera or studio files with uncompressed sound.
-    Their sound is kept lossless as FLAC; for video, NPR's largest normal MP4 is used.
+    Their sound is kept lossless as FLAC, also inside a video. If the picture is in a raw
+    format as well, NPR's largest normal MP4 is used for video.
     """
     if src["kind"] == "mp3":
         return src, ".mp3"
@@ -527,9 +531,11 @@ def usable_source(src, item, fmt, log=lambda m: None):
     if not src["passthrough"]:
         return src, normal
     video, audio = stream_codecs(src["file"])
-    raw = audio.startswith("pcm")
+    raw = audio.startswith("pcm") or (not audio and (kbps or 0) > LOSSLESS_KBPS)  # header not readable in time
     if not fmt.video:
-        return src, ".flac" if raw else normal
+        return ({**src, "sound": "flac"}, ".flac") if raw else (src, normal)
+    if raw and video in ("h264", "hevc"):
+        return {**src, "sound": "flac"}, normal
     if raw or video in ("dvvideo", "prores", "mpeg2video", "dnxhd", "mjpeg"):
         s = pick_source({"sources": [x for x in item["sources"] if x.get("label") != "Passthrough"]}, fmt)
         if s:
@@ -592,6 +598,7 @@ class Job:
     """One download. Runs in a worker thread; talks to the UI via callbacks."""
 
     def __init__(self, url, fmt: Format, out_dir, log, progress, concert=None):
+        self.sound = "copy"  # audio codec for ffmpeg
         self.concert = concert or youtube.concert_from_url(url)  # {"artist", "date", "teaser"}
         self.url, self.fmt, self.out_dir = url, fmt, out_dir
         self.log, self.progress = log, progress
@@ -655,7 +662,8 @@ class Job:
             meta = None
             self.log(f"Note: could not read concert details ({e}).")
 
-        src, ext = usable_source(src, item, self.fmt, self.log)
+        src, ext = usable_source(src, item, self.fmt, self.log, (entry or {}).get("kbps"))
+        self.sound = src.get("sound", "copy")
         duration = src["duration"]
         out = os.path.join(self.out_dir, safe_filename(full_title) + src["suffix"] + ext)
         if os.path.exists(out):
@@ -718,7 +726,7 @@ class Job:
                "-reconnect", "1", "-reconnect_streamed", "1",
                "-reconnect_on_network_error", "1", "-reconnect_delay_max", "30",
                "-rw_timeout", "60000000",
-               "-i", url, *maps, "-c", "flac" if tmp.endswith(".flac") else "copy",
+               "-i", url, *maps, "-c", "copy", "-c:a", self.sound,
                *(["-movflags", "+faststart"] if tmp.endswith((".m4a", ".mp4")) else []), tmp]
         self.proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                      text=True, creationflags=NO_WINDOW)
