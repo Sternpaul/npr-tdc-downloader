@@ -3,6 +3,10 @@
 The section of a version becomes the "What's new" text of its GitHub release
 (see `tools/release_notes.py`). Add it before pushing the tag.
 
+## 2.1.3
+
+- Closing the app at the very end of a download can no longer leave a damaged file that looks finished.
+
 ## 2.1.2
 
 - Four older concerts (Lightning Dust, Adam Arcuragi, The Low Anthem, Wye Oak) keep their original picture and lossless FLAC

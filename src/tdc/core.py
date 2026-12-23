@@ -709,12 +709,12 @@ class Job:
                 raise RuntimeError("The download kept getting interrupted. "
                                    "Please check the internet connection and try again.")
             self.progress(0, None)
-        os.replace(tmp, out)
         self.progress(100, None)
         if meta:
             self.log("Adding artist, title, date and cover …")
             meta.update(genres((self.concert or {}).get("artist") or meta.get("artist")))
-            write_tags(out, meta, self.log, video=self.fmt.video)
+            write_tags(tmp, meta, self.log, video=self.fmt.video)
+        os.replace(tmp, out)  # last: tagging moves data inside the file, so closing the app now would damage it
         return out
 
     def _ffmpeg(self, url, tmp, duration):

@@ -30,13 +30,13 @@ class FakeFfmpeg:
 
 
 class DownloadLoop(unittest.TestCase):
-    def run_job(self, results):
+    def run_job(self, results, tag=None):
         fake = FakeFfmpeg(results)
         logs = []
         with tempfile.TemporaryDirectory() as d, \
                 mock.patch.object(m, "fetch", return_value=HTML), \
                 mock.patch.object(m, "jw_item", return_value=ITEM), \
-                mock.patch.object(m, "write_tags"), \
+                mock.patch.object(m, "write_tags", side_effect=tag), \
                 mock.patch.object(m, "stream_codecs", return_value=("h264", "aac")), \
                 mock.patch.object(m.Job, "_ffmpeg", fake):
             job = m.Job("https://www.npr.org/x", m.FORMAT_BY_KEY["audio"], d, logs.append,
@@ -52,6 +52,17 @@ class DownloadLoop(unittest.TestCase):
     def test_complete_first_try(self):
         out, files, calls, _ = self.run_job([(0, 1092.5)])
         self.assertEqual(calls, 1)
+        self.assertEqual(files, ["Jungle - Tiny Desk Concert.m4a"])
+
+    def test_file_gets_its_name_only_when_the_tags_are_written(self):
+        seen = []
+
+        def tag(path, *_a, **_k):
+            seen.append((Path(path).name, [p.name for p in Path(path).parent.iterdir()]))
+        with mock.patch.object(m, "genres", return_value={}):
+            _, files, _, _ = self.run_job([(0, 1092.5)], tag)
+        part = "Jungle - Tiny Desk Concert.m4a.part.m4a"
+        self.assertEqual(seen, [(part, [part])])
         self.assertEqual(files, ["Jungle - Tiny Desk Concert.m4a"])
 
     def test_truncated_then_retry_succeeds(self):
