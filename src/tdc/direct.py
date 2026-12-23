@@ -29,10 +29,16 @@ ENUMERATOR = _guid("bcde0395-e52f-467c-8e3d-c4579291692e")
 IENUMERATOR = _guid("a95664d2-9614-4f35-a746-de8db63617e6")
 ICLIENT = _guid("1cb9ad4c-dbfa-4c32-b178-c2f568a703b2")
 IRENDER = _guid("f294acfc-3146-4483-a7bf-addca7c260e2")
+IVOLUME = _guid("5cdf2c82-841e-4546-9722-0cf74078229a")
+NAME_KEY = _guid("a45c254e-df1c-4efd-8020-67d146a850e0").raw + (14).to_bytes(4, "little")  # the device's name
 PCM = uuid.UUID("00000001-0000-0010-8000-00aa00389b71").bytes_le
 
 
-class DirectError(RuntimeError):
+class OutputError(RuntimeError):
+    """This way of playing is not possible; the text says why."""
+
+
+class DirectError(OutputError):
     def __init__(self, code):
         self.code = code & 0xFFFFFFFF
         super().__init__(REASONS.get(self.code, f"Windows error {self.code:#x}"))
@@ -73,6 +79,14 @@ def formats(bits):
     return [(16, 16), *deep] if bits <= 16 else [*deep, (16, 16)]
 
 
+def pad(data):
+    """24 bit samples in 32 bit containers. The spare bits must be empty: a DAC may check all 32."""
+    out = bytearray(len(data) // 3 * 4)
+    for i in range(3):
+        out[i + 1::4] = data[i::3]
+    return bytes(out)
+
+
 def _format(rate, container, valid):
     frame = 2 * container // 8
     return _Format(0xFFFE, 2, rate, rate * frame, frame, container, 22, valid, 3, (ctypes.c_ubyte * 16)(*PCM))
@@ -93,6 +107,7 @@ class DirectSpeaker:
         self.played = 0            # bytes
         self.in_device = 0         # frames of the concert the device has not played yet
         self.error = None
+        self.about = ""            # device, format and Windows volume, for the log
         self.finished = False      # nothing more will be written
         self._paused, self._stop, ready = False, False, threading.Event()
         self._thread = threading.Thread(target=self._run, args=(ready,), daemon=True)
@@ -107,7 +122,18 @@ class DirectSpeaker:
         with self.lock:
             return len(self.chunks) + (self.in_device > 0)
 
+    @property
+    def sample_bits(self):
+        """What write() expects."""
+        return 24 if self.valid == 24 else self.container
+
+    @property
+    def sample(self):
+        return f"s{self.sample_bits}le"
+
     def write(self, data):
+        if self.container > self.sample_bits:
+            data = pad(data)
         with self.lock:
             self.chunks.append(data)
 
@@ -167,8 +193,28 @@ class DirectSpeaker:
             client(4, ctypes.byref(size), types=(_ptr,))
             render = self._new()
             client(14, IRENDER, ctypes.byref(render.p), types=(_ptr, _ptr))
+            self.about = f"{self._describe(ole, device)}, {self.rate / 1000:g} kHz, {valid} bit" \
+                         + (f" in {container}" if container != valid else "")
             return client, render, size.value
         raise error
+
+    def _describe(self, ole, device):
+        """Name and Windows volume of the device. Only information: never stops the sound."""
+        name, volume = "sound device", ""
+        try:
+            store, value = self._new(), (ctypes.c_void_p * 3)()
+            device(4, 0, ctypes.byref(store.p), types=(_u32, _ptr))
+            store(5, NAME_KEY, value, types=(ctypes.c_char_p, _ptr))
+            name = ctypes.wstring_at(value[1])
+            ole.PropVariantClear(value)
+            control, level, hardware = self._new(), ctypes.c_float(), _u32()
+            device(3, IVOLUME, 23, None, ctypes.byref(control.p), types=(_ptr, _u32, _ptr, _ptr))
+            control(9, ctypes.byref(level), types=(_ptr,))
+            control(19, ctypes.byref(hardware), types=(_ptr,))
+            volume = f", Windows volume {level.value:.0%} ({'set in the device' if hardware.value & 1 else 'no effect'})"
+        except (OSError, RuntimeError, ValueError):
+            pass
+        return name + volume
 
     def _client(self, device, fmt, duration, again=True):
         client = self._new()

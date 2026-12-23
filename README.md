@@ -34,8 +34,8 @@ streams **without re-encoding**, so nothing is lost.
   by artist or description, filterable by year. Select one or many and click
   **Download best audio** or **Download best video**; they are queued and saved one after another.
   New concerts are picked up automatically.
-- **Listen first**: play any concert in the app before you download it, with a waveform to find the songs. Switch on **Direct to DAC** to hear NPR's original file,
-  sent to your sound device unchanged at its own sample rate (WASAPI exclusive mode).
+- **Listen first**: play any concert in the app before you download it, with a waveform to find the songs. Choose **Direct to DAC** to hear NPR's original file,
+  sent to your sound device unchanged at its own sample rate (WASAPI exclusive mode), or your DAC's own **ASIO** driver.
 - **Queue** you can reorder, pause and retry; unfinished downloads survive a restart.
 - **Or paste a link** to any concert page.
 - **Audio** (`.m4a`) or **video** (`.mp4`, always with its audio): original quality, or smaller 1080p / 720p versions.
@@ -179,7 +179,7 @@ The list in `assets/catalogue-seed.json` is always bundled; `--catalogue` first 
 Code layout: `src/tdc/core.py` (finding sources, downloading, tagging),
 `src/tdc/youtube.py` (finding older concerts), `src/tdc/details.py` (set list and musicians),
 `src/tdc/catalogue.py` (RSS feed and archive scan), `src/tdc/jobqueue.py` (download queue),
-`src/tdc/player.py` (preview), `src/tdc/direct.py` (sound straight to the DAC),
+`src/tdc/player.py` (preview), `src/tdc/direct.py` and `src/tdc/asio.py` (sound straight to the DAC),
 `src/tdc/waveform.py` (waveform), `src/tdc/updater.py` (updates), `src/tdc/ffmpeg.py` (unpacks FFmpeg once),
 `src/tdc/gui.py` (window),
 `src/npr_tdc_downloader.py` (entry point).

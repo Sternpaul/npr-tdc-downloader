@@ -3,6 +3,14 @@
 The section of a version becomes the "What's new" text of its GitHub release
 (see `tools/release_notes.py`). Add it before pushing the tag.
 
+## 2.4.0
+
+- **Play through your DAC's own driver (ASIO).** If the maker's driver is installed, it is listed in the new sound menu next to
+  the player, and Windows' sound system is bypassed completely.
+- Direct to DAC: 24-bit sound for devices that take it in 32-bit slots now leaves the spare bits empty, as other players do.
+- Skipping can no longer fall back to normal Windows sound because the device was still busy.
+- The log says which device the sound goes to, in which format, and whether the Windows volume changes it.
+
 ## 2.3.0
 
 - **The player shows the waveform of the whole concert**, so you can see where songs start and end. Click anywhere to skip

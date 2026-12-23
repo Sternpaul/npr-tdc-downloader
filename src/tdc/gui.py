@@ -9,7 +9,7 @@ import tkinter as tk
 import webbrowser
 from tkinter import filedialog, messagebox, scrolledtext, ttk
 
-from . import core, updater
+from . import asio, core, updater
 from .catalogue import Catalogue
 from .core import FORMAT_BY_KEY, FORMATS, APP_DIR, BUNDLE_DIR, __version__
 from .ffmpeg import ffmpeg
@@ -97,6 +97,7 @@ class App:
         self.listening = None           # link of the concert in the player
         self.listen_id = 0
         self.waves = {}                 # link -> loudness of concerts listened to
+        self.told_output = ""          # last direct output in the log
         self.wave_url = None           # the one being measured
         self.release = None
         self.media = {}                # shared list: link -> what is known about NPR's file
@@ -327,9 +328,15 @@ class App:
         self.wave.label = lambda part: fmt_time(part * self.player.duration)
         self.wave.grid(row=1, column=0, columnspan=5, sticky="ew", pady=(8, 0))
         ttk.Button(pl, text="Stop", width=8, command=self.stop_listening).grid(row=0, column=4, padx=(10, 0))
-        self.direct = tk.BooleanVar(value=bool(self.settings.get("direct")))
-        ttk.Checkbutton(pl, text="Direct to DAC", variable=self.direct,
-                        command=self.toggle_direct).grid(row=0, column=3, padx=(10, 0))
+        self.outputs = {"Windows sound": "", "Direct to DAC": "direct",
+                        **{f"ASIO: {name}": f"asio:{name}" for name in asio.drivers()}}
+        # 2.2 and 2.3 had only the switch "direct"
+        saved = self.settings.get("output", "direct" if self.settings.get("direct") else "")
+        self.used_output = saved
+        self.output = tk.StringVar(value=next((k for k, v in self.outputs.items() if v == saved), "Windows sound"))
+        box = ttk.Combobox(pl, textvariable=self.output, state="readonly", width=24, values=list(self.outputs))
+        box.grid(row=0, column=3, padx=(10, 0))
+        box.bind("<<ComboboxSelected>>", lambda e: self.change_output())
         pl.grid_remove()
 
     def _build_queue(self, f):
@@ -611,7 +618,7 @@ class App:
         self.player.stop()
         it = self.items_by_url[url]
         self.listening, self.listen_name = url, it["artist"]
-        direct = self.direct.get()
+        output = self.outputs[self.output.get()]
         self.listen_id += 1
         this = self.listen_id
         self.finding = True
@@ -619,10 +626,10 @@ class App:
         def ready(source):
             if this == self.listen_id:
                 self.finding = False
-                self.player.play({**source, "direct": direct}, start)
+                self.player.play({**source, "output": output}, start)
                 # NPR's original can be a huge video: use the small preview for the picture
-                self._load_wave(url, (lambda: core.preview_source(url, it)) if direct else lambda: source)
-                if direct and not source.get("rate"):
+                self._load_wave(url, (lambda: core.preview_source(url, it)) if output else lambda: source)
+                if output and not source.get("rate"):
                     self.log("NPR has no file of its own for this concert – playing the normal preview.")
 
         def failed(e):
@@ -635,18 +642,21 @@ class App:
             self.wave.set(0)
             self.wave.load(self.waves.get(url, []))
         self.player_box.grid()
-        find = core.original_source if direct else core.preview_source
+        find = core.original_source if output else core.preview_source
         self._in_background(lambda: find(url, it), ready, failed)
 
-    def toggle_direct(self):
-        on = self.direct.get()
-        if on and not messagebox.askokcancel(core.APP_NAME, (
-                "Plays NPR's original file and sends it to your sound device unchanged, at its own sample rate.\n\n"
+    def change_output(self):
+        output, before = self.outputs[self.output.get()], self.used_output
+        if output == before:
+            return
+        if output and not before and not messagebox.askokcancel(core.APP_NAME, (
+                "Plays NPR's original file and sends it to your sound device unchanged, at its own sample rate. "
+                "“ASIO” uses the driver of the device's maker.\n\n"
                 "Turn down your amplifier or headphones first: the Windows volume may have no effect.\n\n"
                 "Other programs have no sound on this device while you listen."), parent=self.root):
-            self.direct.set(False)
+            self.output.set("Windows sound")
             return
-        self.settings["direct"] = on
+        self.used_output = self.settings["output"] = output
         core.save_settings(self.settings)
         if self.listening:
             self._start_listening(self.listening, self.player.position)
@@ -692,8 +702,11 @@ class App:
         if not self.listening:
             return
         p = self.player
+        if p.about and p.about != self.told_output:
+            self.told_output = p.about
+            self.log(f"Sound goes directly to {p.about}.")
         if p.refused:
-            self.log(f"Direct to DAC is not possible: {p.refused}. Playing through Windows instead.")
+            self.log(f"{self.output.get()} is not possible: {p.refused}. Playing through Windows instead.")
             p.refused = ""
         if not self.finding and p.state in ("stopped", "error"):
             if p.state == "error":

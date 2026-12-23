@@ -1,10 +1,11 @@
 import os
 import sys
+import threading
 import unittest
 from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
-from tdc import core, direct, player  # noqa: E402
+from tdc import asio, core, direct, player  # noqa: E402
 
 HEAD = "  Duration: 00:15:17.65, start: 0.000000, bitrate: 900 kb/s\n  Stream #0:0: Video: h264, yuv420p, 720x406, 25 fps\n"
 
@@ -28,14 +29,26 @@ class DirectTest(unittest.TestCase):
         self.assertEqual(direct.formats(16)[0], (16, 16))
         self.assertGreaterEqual(direct.formats(24)[0][1], 24)
 
+    def test_spare_bits_are_empty(self):
+        self.assertEqual(direct.pad(bytes([1, 2, 3, 4, 5, 6])), bytes([0, 1, 2, 3, 0, 4, 5, 6]))
+
+    def test_asio_gets_each_channel_separately(self):
+        self.assertEqual(asio.split(bytes([1, 2, 3, 4, 5, 6, 7, 8]), 2, 0), [bytes([1, 2, 5, 6]), bytes([3, 4, 7, 8])])
+        self.assertEqual(asio.split(bytes([1, 2, 3, 4, 5, 6]), 3, 1), [bytes([0, 1, 2, 3]), bytes([0, 4, 5, 6])])
+
+    def test_asio_buffer_is_large_enough_if_the_driver_allows_it(self):
+        self.assertEqual(asio.buffer_size(64, 4096, 512, -1), 1024)
+        self.assertEqual(asio.buffer_size(512, 512, 512, 0), 512)
+        self.assertEqual(asio.buffer_size(48, 1000, 480, 48), 960)
+
     @unittest.skipUnless(player.AVAILABLE, "Windows only")
     def test_falls_back_to_windows_sound_and_says_why(self):
         refuse = mock.Mock(side_effect=direct.DirectError(0x8889000A - (1 << 32)))
         with mock.patch.object(player, "DirectSpeaker", refuse), \
                 mock.patch.object(player, "_Speaker", side_effect=RuntimeError("no sound output found")) as normal:
             p = player.Player()
-            run = p._run = {"stop": mock.Mock(), "paused": False, "proc": None}
-            p._work(run, {"file": "x", "rate": 48000, "bits": 16, "direct": True}, 0)
+            run = p._run = {"stop": threading.Event(), "paused": False, "proc": None}
+            p._work(run, {"file": "x", "rate": 48000, "bits": 16, "output": "direct"}, 0)
         normal.assert_called_once()
         self.assertEqual(p.output, "")
         self.assertEqual(p.state, "error")

@@ -8,7 +8,7 @@ import threading
 import time
 
 from . import core
-from .direct import DirectError, DirectSpeaker
+from .direct import DirectSpeaker, OutputError
 from .ffmpeg import ffmpeg
 
 RATE, FRAME = 44100, 4                  # 16 bit stereo
@@ -33,7 +33,7 @@ class _Header(ctypes.Structure):
 class _Speaker:
     """A waveOut device with a ring of buffers."""
 
-    rate, frame, container, buffers = RATE, FRAME, 16, BUFFERS
+    rate, frame, sample, sample_bits, buffers = RATE, FRAME, "s16le", 16, BUFFERS
 
     def __init__(self):
         self.mm = ctypes.WinDLL("winmm")
@@ -85,8 +85,10 @@ class Player:
         self.source = None
         self.state, self.error, self.position = "stopped", "", 0.0
         self.output = ""              # "48 kHz, 24 bit" while the sound goes straight to the device
+        self.about = ""               # the same in detail, for the log
         self.refused = ""             # why it does not, although the source asked for it
         self._run = None
+        self._device = threading.Lock()  # the last stream must release the sound device before the next one
 
     @property
     def duration(self):
@@ -95,7 +97,7 @@ class Player:
     def play(self, source, start=0.0):
         self.stop()
         self.source, self.position, self.error = source, start, ""
-        self.output = self.refused = ""
+        self.output = self.about = self.refused = ""
         self.state = "loading"
         run = self._run = {"stop": threading.Event(), "paused": False, "proc": None}
         threading.Thread(target=self._work, args=(run, source, start), daemon=True).start()
@@ -118,33 +120,48 @@ class Player:
         self.state = "stopped"
 
     def _work(self, run, source, start):
+        with self._device:
+            if not run["stop"].is_set():
+                self._play(run, source, start)
+
+    @staticmethod
+    def _open(source):
+        """Speaker for source["output"]: "direct", "asio:<driver>" or "" for the normal Windows sound."""
+        output = source.get("output") or ""
+        if output.startswith("asio:"):
+            from .asio import AsioSpeaker
+            return AsioSpeaker(output[5:], source["rate"])
+        return DirectSpeaker(source["rate"], source["bits"], source.get("device"))
+
+    def _play(self, run, source, start):
         speaker, paused, error, output, refused = None, False, "", "", ""
 
         def current():  # a newer play() or stop() takes over the public state
             return self._run is run
         try:
             headers = "".join(f"{k}: {v}\r\n" for k, v in (source.get("headers") or {}).items())
-            if source.get("rate") and source.get("direct"):
+            if source.get("rate") and source.get("output"):
                 try:
-                    speaker = DirectSpeaker(source["rate"], source["bits"], source.get("device"))
+                    speaker = self._open(source)
                     output = f"{speaker.rate / 1000:g} kHz, {speaker.valid} bit"
-                except DirectError as e:
+                except OutputError as e:
                     refused = str(e)
             speaker = speaker or _Speaker()
             if current():
                 self.output, self.refused = output, refused
+                self.about = speaker.about if output else ""
             cmd = [ffmpeg(), "-hide_banner", "-loglevel", "error", "-nostdin",
                    *(["-headers", headers] if headers else []),
                    *(["-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "10",
                       "-rw_timeout", "30000000",
                       "-multiple_requests", "1"] if source["file"].startswith("http") else []),
                    "-ss", str(start), "-i", source["file"], "-map", "0:a:0", "-vn", *self.filters,
-                   "-f", f"s{speaker.container}le", "-ac", "2", "-ar", str(speaker.rate), "pipe:1"]
+                   "-f", speaker.sample, "-ac", "2", "-ar", str(speaker.rate), "pipe:1"]
             run["proc"] = proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                                   stdin=subprocess.DEVNULL, creationflags=core.NO_WINDOW)
             if run["stop"].is_set():
                 proc.kill()
-            chunk = speaker.rate // 5 * speaker.frame
+            chunk = speaker.rate // 5 * speaker.sample_bits // 8 * 2
             ended = False
             while not run["stop"].is_set():
                 if run["paused"] != paused:
