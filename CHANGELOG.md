@@ -3,6 +3,11 @@
 The section of a version becomes the "What's new" text of its GitHub release
 (see `tools/release_notes.py`). Add it before pushing the tag.
 
+## 2.1.4
+
+- Skipping to another place while listening works. It always jumped back to the beginning.
+- Much smoother on big screens: a window filling a 4K screen is drawn about four times faster, so it no longer shows black areas for over a second.
+
 ## 2.1.3
 
 - Closing the app at the very end of a download can no longer leave a damaged file that looks finished.

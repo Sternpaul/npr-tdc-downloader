@@ -43,6 +43,42 @@ def fmt_eta(sec):
     return f"{sec // 60}:{sec % 60:02d} min left" if sec >= 60 else f"{sec} s left"
 
 
+def use_large_tiles(root, theme):
+    """Make big windows fast to draw.
+
+    The theme fills everything with copies of small images: thousands of them on a large
+    screen, which took over a second and left black areas until then. Their middle is
+    one colour (or the same along one side), so stretched images look the same.
+    An image is also the smallest size of its control, so most must stay below 100 px.
+    """
+    both, wide = (512, 512), (90, 0)
+    for name, border, (new_w, new_h) in (
+            ("notebook-border", 5, both), ("card", 5, both),
+            ("textbox-rest", 5, wide), ("textbox-hover", 5, wide), ("textbox-focus", 5, wide),
+            ("textbox-dis", 5, wide), ("textbox-error", 5, wide),
+            ("heading-rest", 5, wide), ("heading-hover", 5, wide), ("heading-pressed", 5, wide),
+            ("slider-trough-hor", 5, wide), ("progressbar-trough-hor", 1, wide), ("progressbar-bar-hor", 2, wide)):
+        image = root.tk.eval(f"set ttk::theme::{theme}::I({name})")
+        w, h = (int(root.tk.call("image", side, image)) for side in ("width", "height"))
+        old = tk.PhotoImage(master=root)
+        root.tk.call(old, "copy", image)
+
+        def parts(length, new):  # (from, to) of the start, the stretched middle and the end
+            if not new:
+                return [((0, length), (0, length))]
+            return [((0, border), (0, border)), ((border, length - border), (border, new - border)),
+                    ((length - border, length), (new - border, new))]
+        root.tk.call(image, "configure", "-width", new_w or w, "-height", new_h or h)
+        for (x0, x1), (to_x0, to_x1) in parts(w, new_w):
+            for (y0, y1), (to_y0, to_y1) in parts(h, new_h):
+                root.tk.call(image, "copy", old, "-from", x0, y0, x1, y1, "-to", to_x0, to_y0, to_x1, to_y1,
+                             "-compositingrule", "set")
+    # the tab area must be allowed to get smaller than its image
+    border = root.tk.eval(f"set ttk::theme::{theme}::I(notebook-border)")
+    root.tk.eval(f"ttk::style element create Panel.border image {border} -border 5 -padding 5 -width 0 -height 0")
+    root.tk.eval("ttk::style layout TNotebook {Panel.border -children {TNotebook.Tab -expand 1}}")
+
+
 class App:
     def __init__(self, root, url=None, fmt_key=None, autostart=False):
         self.root = root
@@ -133,6 +169,7 @@ class App:
         try:
             import sv_ttk
             sv_ttk.set_theme("dark" if self.dark else "light")
+            use_large_tiles(r, "sv_dark" if self.dark else "sv_light")
         except Exception:
             pass
         if self.dark:
@@ -287,6 +324,7 @@ class App:
         self.seek = ttk.Scale(pl, from_=0, to=1)
         self.seek.grid(row=0, column=2, sticky="ew")
         self.seek.bind("<Button-1>", self._seek_start)
+        self.seek.bind("<B1-Motion>", self._seek_move)
         self.seek.bind("<ButtonRelease-1>", self._seek_end)
         ttk.Button(pl, text="Stop", width=8, command=self.stop_listening).grid(row=0, column=3, padx=(10, 0))
         pl.grid_remove()
@@ -592,16 +630,21 @@ class App:
         self.player.stop()
         self.player_box.grid_remove()
 
+    # These return "break": Tk's own handling moves the slider by 1 per click, which is its whole length.
     def _seek_start(self, e):
-        if not self.player.duration:
-            return "break"
-        self.dragging = True
-        self.seek.set(self.seek.get(e.x, e.y))  # jump to the click instead of moving a step
+        self.dragging = bool(self.player.duration) and not self.finding
+        return self._seek_move(e)
+
+    def _seek_move(self, e):
+        if self.dragging:
+            self.seek.set(min(1, max(0, self.seek.get(e.x, e.y))))
+        return "break"
 
     def _seek_end(self, _e):
         if self.dragging:
             self.dragging = False
             self.player.seek(self.seek.get() * self.player.duration)
+        return "break"
 
     def _show_player(self):
         if not self.listening:
