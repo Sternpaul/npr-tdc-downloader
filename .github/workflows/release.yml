@@ -36,6 +36,18 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
+      # The ready-made starter program inside PyInstaller is also used by a lot of malware, so
+      # scanners tend to raise false alarms. Compiling it from PyInstaller's source avoids that.
+      - name: Compile PyInstaller's starter program
+        env:
+          PYINSTALLER_COMPILE_BOOTLOADER: "1"
+        run: |
+          $exe = python -c "import PyInstaller, os; print(os.path.join(PyInstaller.PACKAGEPATH, 'bootloader', 'Windows-64bit-intel', 'runw.exe'))"
+          $before = (Get-FileHash $exe).Hash
+          $version = python -c "import PyInstaller; print(PyInstaller.__version__)"
+          pip install --force-reinstall --no-deps --no-cache-dir --no-binary pyinstaller "pyinstaller==$version"
+          if ($LASTEXITCODE -ne 0 -or (Get-FileHash $exe).Hash -eq $before) { throw "The starter program was not compiled" }
+
       - name: Run tests
         run: python -m unittest discover -s tests -v
 

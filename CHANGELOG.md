@@ -9,6 +9,7 @@ The section of a version becomes the "What's new" text of its GitHub release
   your sound device at its own sample rate, without Windows converting it. The player shows what is sent, e.g. "48 kHz, 24 bit".
   Turn your amplifier down first, because the Windows volume may have no effect. Other programs are silent meanwhile.
 - Skipping also works for older concerts whose length NPR does not state.
+- Built differently to avoid false virus alarms: Microsoft Defender could mistake 2.1.4 for a trojan.
 
 ## 2.1.4
 
