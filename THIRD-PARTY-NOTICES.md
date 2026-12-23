@@ -14,3 +14,9 @@ The released `NPR-TDC-Downloader.exe` bundles the following software.
 FFmpeg is shipped unmodified as `ffmpeg.exe` inside the executable. The exact
 FFmpeg build used for each release, together with its license text, is attached
 to the GitHub release (`ffmpeg-LICENSE.txt`, and the build name in the release notes).
+
+## Data
+
+The genres in `assets/artists.json` come from the [MusicBrainz](https://musicbrainz.org) database by the
+MetaBrainz Foundation ([license](https://musicbrainz.org/doc/About/Data_License)). The list was made from its official
+download of 2026-12-22; new artists are looked up through its API.

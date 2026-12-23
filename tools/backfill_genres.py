@@ -2,6 +2,9 @@
 
     python tools/backfill_genres.py            # start, or continue where it stopped
     python tools/backfill_genres.py --status   # only show how far it is
+    python tools/backfill_genres.py --new      # only add new artists to assets/artists.json (weekly on GitHub)
+
+For the whole catalogue at once, genres_from_dump.py is much faster.
 
 Slow on purpose: MusicBrainz allows one request per second and is often busy.
 Stop it at any time (Ctrl+C, shutdown): every artist is saved right away in
@@ -112,14 +115,28 @@ def only_one(progress):
     return f
 
 
+def add_new(names, done, look=look_up, save=lambda d: write(RESULT, d)):
+    """Saved after every artist, so that a time limit loses nothing."""
+    todo = [n for n in names if n not in done]
+    for n in todo:
+        done[n] = look(n)
+        save(done)
+        print(f"{n}: {', '.join(done[n].get('genres', [])) or done[n]['status']}", flush=True)
+    print(f"{len(todo)} new artists")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--status", action="store_true")
     ap.add_argument("--max", type=int, help="stop after this many artists")
+    ap.add_argument("--new", action="store_true")
     a = ap.parse_args()
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     items = json.loads((ROOT / "assets" / "catalogue-seed.json").read_text(encoding="utf-8"))["items"]
     names = artist_names(items)
+    if a.new:
+        add_new(names, read(RESULT))
+        return
     done = {**read(RESULT), **read(PROGRESS)}
     todo = [n for n in names if n not in done]
 

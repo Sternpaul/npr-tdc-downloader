@@ -4,6 +4,7 @@ import sys
 import unittest
 import urllib.error
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))
 import backfill_genres as b  # noqa: E402
@@ -35,6 +36,24 @@ class Genres(unittest.TestCase):
             return x
         self.assertEqual(b.ask("artist", {}, waits.append, opener), {"a": 1})
         self.assertEqual([w for w in waits if w != b.PAUSE], [3, 6])
+
+    def test_weekly_run_adds_only_new_artists(self):
+        done, saved = {"A": {"status": "ok"}}, []
+        with mock.patch("builtins.print"):
+            b.add_new(["A", "B"], done, lambda n: {"status": "ok", "genres": ["folk"]}, lambda d: saved.append(set(d)))
+        self.assertEqual(done["B"]["genres"], ["folk"])
+        self.assertEqual(saved, [{"A", "B"}])
+
+    def test_database_download_uses_the_same_rules(self):
+        import json
+        import genres_from_dump
+        rows = [("1", "Adèle", [{"name": "soul", "count": 3}, {"name": "pop", "count": 5}]),
+                ("2", "Ben Howard", []), ("3", "BEN HOWARD", [])]
+        lines = [json.dumps({"id": i, "name": n, "genres": g}) for i, n, g in rows]
+        out, total = genres_from_dump.collect(lines, ["Adele", "Ben Howard", "Nobody"])
+        self.assertEqual(total, 3)
+        self.assertEqual(out["Adele"]["genres"], ["pop", "soul"])
+        self.assertEqual((out["Ben Howard"]["status"], out["Nobody"]["status"]), ("ambiguous", "none"))
 
 
 if __name__ == "__main__":

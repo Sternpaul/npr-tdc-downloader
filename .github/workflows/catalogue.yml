@@ -7,7 +7,7 @@ on:
     - cron: "17 6 * * 1"
   workflow_dispatch:
   push:
-    paths: [".github/workflows/catalogue.yml", "tools/update_catalogue.py", "tools/backfill_media.py"]
+    paths: [".github/workflows/catalogue.yml", "tools/update_catalogue.py", "tools/backfill_media.py", "tools/backfill_genres.py"]
 
 permissions:
   contents: write
@@ -19,7 +19,7 @@ jobs:
   update:
     if: github.ref_type == 'branch'
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v5
 
@@ -37,11 +37,16 @@ jobs:
           sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends ffmpeg > /dev/null
           python tools/backfill_media.py --new
 
+      - name: Look up the genres of new artists
+        continue-on-error: true  # MusicBrainz is often busy: continued next week
+        timeout-minutes: 5
+        run: python tools/backfill_genres.py --new
+
       - name: Commit
         run: |
-          if git diff --quiet -- assets/catalogue-seed.json assets/media.json; then echo "Nothing new"; exit 0; fi
+          if git diff --quiet -- assets/catalogue-seed.json assets/media.json assets/artists.json; then echo "Nothing new"; exit 0; fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git commit -m "Update catalogue" -- assets/catalogue-seed.json assets/media.json
+          git commit -m "Update catalogue" -- assets/catalogue-seed.json assets/media.json assets/artists.json
           git pull --rebase
           git push

@@ -147,11 +147,14 @@ Each check first merges the list kept in this repository, then reads NPR's publi
 you don't open the app for months. If there is still a gap, the app tries NPR's archive pages. NPR may
 refuse those (HTTP 403); the log then says which dates may be incomplete.
 
+**Genres** in the file tags come from [MusicBrainz](https://musicbrainz.org) and are kept in
+[`assets/artists.json`](assets/artists.json): 933 of 1,697 artists. An artist only gets genres if exactly one MusicBrainz artist has
+that name, because no genre is better than a wrong one; the others are tagged "Live". The weekly action adds new artists.
+
 The **Saved** column comes from the app's download history: every finished download is recorded
 with its file path, and a concert counts as saved while that file still exists. Files from
-other tools, or ones you moved or renamed, are not recognised. The catalogue, your settings
-the queue
-and the download history live in `%APPDATA%\NPR Tiny Desk Downloader\`. FFmpeg is unpacked once to
+other tools, or ones you moved or renamed, are not recognised. The catalogue, your settings,
+the queue and the download history live in `%APPDATA%\NPR Tiny Desk Downloader\`. FFmpeg is unpacked once to
 `%LOCALAPPDATA%\NPR Tiny Desk Downloader\`, so that the app opens faster.
 
 ## Build it yourself
