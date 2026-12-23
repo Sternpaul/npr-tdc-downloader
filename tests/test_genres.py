@@ -34,7 +34,7 @@ class Genres(unittest.TestCase):
                 raise x
             return x
         self.assertEqual(b.ask("artist", {}, waits.append, opener), {"a": 1})
-        self.assertEqual([w for w in waits if w != b.PAUSE], [5, 10])
+        self.assertEqual([w for w in waits if w != b.PAUSE], [3, 6])
 
 
 if __name__ == "__main__":

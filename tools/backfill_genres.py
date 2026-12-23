@@ -31,6 +31,7 @@ AGENT = {"User-Agent": "TinyDeskCatalogue/1.0", "Accept": "application/json"}
 RESULT = ROOT / "assets" / "artists.json"
 PROGRESS = Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "NPR Tiny Desk Downloader" / "genres-progress.json"
 PAUSE, MAX_WAIT = 1.5, 600
+BUSY = (3, 15)  # first and longest wait: when overloaded, MusicBrainz asks to retry after 1 s
 
 
 def artist_names(items):
@@ -55,7 +56,7 @@ def top_genres(artist, limit=5):
 def ask(path, params, sleep=time.sleep, opener=urllib.request.urlopen):
     """One request; waits longer and longer while MusicBrainz is busy or the computer is offline."""
     url = API + path + "?" + urllib.parse.urlencode({**params, "fmt": "json"})
-    wait = 5
+    wait, failed = BUSY[0], 0
     while True:
         sleep(PAUSE)
         try:
@@ -67,10 +68,11 @@ def ask(path, params, sleep=time.sleep, opener=urllib.request.urlopen):
             reason = f"HTTP {e.code}"
         except (OSError, ValueError) as e:
             reason = type(e).__name__
-        if wait >= 40:
-            print(f"  MusicBrainz does not answer ({reason}), next try in {wait} s", flush=True)
+        failed += 1
+        if failed % 10 == 0:
+            print(f"  MusicBrainz does not answer ({reason}), tried {failed} times, still trying", flush=True)
         sleep(wait)
-        wait = min(wait * 2, MAX_WAIT)
+        wait = min(wait * 2, BUSY[1])
 
 
 def look_up(name, ask=ask):
