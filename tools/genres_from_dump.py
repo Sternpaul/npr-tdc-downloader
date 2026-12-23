@@ -2,14 +2,14 @@
 
     tar -xOJf artist.tar.xz mbdump/artist | python tools/genres_from_dump.py out.json
 
-Same rules as backfill_genres.py (only unique names count), without its thousands of requests.
+Same rules as backfill_genres.py (only unique names count, "picked" ones are kept), without its thousands of requests.
 Download: https://data.metabrainz.org/pub/musicbrainz/data/json-dumps/
 """
 import json
 import sys
 from pathlib import Path
 
-from backfill_genres import ROOT, artist_names, top_genres, words, write
+from backfill_genres import RESULT, ROOT, artist_names, read, top_genres, words, write
 
 try:
     from orjson import loads
@@ -41,6 +41,8 @@ if __name__ == "__main__":
     out, total = collect(sys.stdin.buffer, artist_names(items))
     if total < 1_000_000:
         sys.exit(f"Only {total} artists in the download: incomplete?")
+    # shared names that were matched by hand (against NPR's descriptions) stay as they are
+    out.update({n: v for n, v in read(RESULT).items() if v["status"] == "picked"})
     write(Path(sys.argv[1]), out)
     print(f"{total} MusicBrainz artists read; {len(out)} catalogue artists, "
           f"{sum(bool(v.get('genres')) for v in out.values())} with genres")

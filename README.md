@@ -148,8 +148,9 @@ you don't open the app for months. If there is still a gap, the app tries NPR's 
 refuse those (HTTP 403); the log then says which dates may be incomplete.
 
 **Genres** in the file tags come from [MusicBrainz](https://musicbrainz.org) and are kept in
-[`assets/artists.json`](assets/artists.json): 933 of 1,697 artists. An artist only gets genres if exactly one MusicBrainz artist has
-that name, because no genre is better than a wrong one; the others are tagged "Live". The weekly action adds new artists.
+[`assets/artists.json`](assets/artists.json): 1,165 of 1,697 artists. If several MusicBrainz artists share a name, the right one was picked by comparing
+them with NPR's description of the concert, or left out if unclear, because no genre is better than a wrong one. Artists without
+genres are tagged "Live". The weekly action adds new artists, but only if their name is unique.
 
 The **Saved** column comes from the app's download history: every finished download is recorded
 with its file path, and a concert counts as saved while that file still exists. Files from
