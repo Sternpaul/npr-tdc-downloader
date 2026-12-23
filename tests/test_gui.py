@@ -1,12 +1,15 @@
+import array
 import os
 import sys
+import tempfile
 import tkinter as tk
 import unittest
+import wave
 from tkinter import ttk
-from types import SimpleNamespace
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 from tdc import gui  # noqa: E402
+from tdc.waveform import WaveBar, measure  # noqa: E402
 
 
 class WindowTest(unittest.TestCase):
@@ -19,25 +22,40 @@ class WindowTest(unittest.TestCase):
         self.root.attributes("-alpha", 0)
         self.root.geometry("600x200-5000-5000")
 
-    def test_click_on_the_slider_skips_to_that_place(self):
+    def test_click_on_the_waveform_skips_to_that_place(self):
         jumps = []
-        app = SimpleNamespace(player=SimpleNamespace(duration=1000, seek=jumps.append), finding=False, dragging=False)
-        app.seek = ttk.Scale(self.root, from_=0, to=1)
-        app._seek_move = lambda e: gui.App._seek_move(app, e)
-        app.seek.bind("<Button-1>", lambda e: gui.App._seek_start(app, e))
-        app.seek.bind("<B1-Motion>", app._seek_move)
-        app.seek.bind("<ButtonRelease-1>", lambda e: gui.App._seek_end(app, e))
-        app.seek.pack(fill="x")
+        bar = WaveBar(self.root, jumps.append, dark=True)
+        bar.pack(fill="x")
         self.root.update()
-        w, y = app.seek.winfo_width(), app.seek.winfo_height() // 2
+        w = bar.winfo_width()
+        bar.event_generate("<Button-1>", x=50, y=5)
+        bar.event_generate("<ButtonRelease-1>", x=50, y=5)
+        self.assertEqual(jumps, [])  # nothing is playing
+        bar.enabled = True
         for part in (0.3, 0.8, 0.5):
-            app.seek.event_generate("<Button-1>", x=int(w * part), y=y)
-            app.seek.event_generate("<ButtonRelease-1>", x=int(w * part), y=y)
-            self.assertAlmostEqual(jumps[-1], part * 1000, delta=40)
-        app.seek.event_generate("<Button-1>", x=int(w * .2), y=y)
-        app.seek.event_generate("<B1-Motion>", x=int(w * .7), y=y)
-        app.seek.event_generate("<ButtonRelease-1>", x=int(w * .7), y=y)
-        self.assertAlmostEqual(jumps[-1], 700, delta=40)
+            bar.event_generate("<Button-1>", x=int(w * part), y=5)
+            bar.event_generate("<ButtonRelease-1>", x=int(w * part), y=5)
+            self.assertAlmostEqual(jumps[-1], part, delta=0.01)
+        bar.event_generate("<Button-1>", x=int(w * .2), y=5)
+        bar.event_generate("<B1-Motion>", x=int(w * .7), y=5)
+        bar.event_generate("<ButtonRelease-1>", x=int(w * .7), y=5)
+        self.assertAlmostEqual(jumps[-1], 0.7, delta=0.01)
+        self.assertEqual(len(jumps), 4)
+
+    def test_waveform_shows_the_pause_between_songs(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "x.wav")
+            with wave.open(path, "wb") as f:
+                f.setparams((1, 2, 8000, 0, "NONE", ""))
+                loud = array.array("h", [16000, -16000] * 8000).tobytes()  # 2 s
+                f.writeframes(loud + bytes(16000) + loud)                  # 1 s of silence between
+            try:
+                levels = measure({"file": path, "duration": 5}, lambda x: None, lambda: False)
+            except FileNotFoundError:
+                self.skipTest("no ffmpeg")
+        self.assertAlmostEqual(len(levels), 1200, delta=15)
+        self.assertGreater(levels[len(levels) // 5][1], 0.4)
+        self.assertLess(levels[len(levels) // 2][0], 0.01)
 
     def test_large_tiles_keep_the_size_of_controls(self):
         import sv_ttk

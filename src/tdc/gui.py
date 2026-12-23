@@ -15,6 +15,7 @@ from .core import FORMAT_BY_KEY, FORMATS, APP_DIR, BUNDLE_DIR, __version__
 from .ffmpeg import ffmpeg
 from .jobqueue import ACTIVE, CANCELLED, FAILED, SAVED, WAITING, JobQueue
 from .player import Player
+from .waveform import COLUMNS, WaveBar, measure
 from .youtube import Blocked
 
 ALL_YEARS = "All years"
@@ -95,7 +96,8 @@ class App:
         self.player = Player()
         self.listening = None           # link of the concert in the player
         self.listen_id = 0
-        self.dragging = False
+        self.waves = {}                 # link -> loudness of concerts listened to
+        self.wave_url = None           # the one being measured
         self.release = None
         self.media = {}                # shared list: link -> what is known about NPR's file
         self.better = set()             # saved concerts with better sound available
@@ -160,7 +162,7 @@ class App:
         r = self.root
         r.title(core.APP_NAME)
         r.geometry("940x760")
-        r.minsize(760, 600)
+        r.minsize(760, 680)
         try:
             r.iconbitmap(default=os.path.join(BUNDLE_DIR, "icon.ico"))
         except Exception:
@@ -321,11 +323,9 @@ class App:
         self.play_btn.grid(row=0, column=0)
         self.play_text = tk.StringVar()
         ttk.Label(pl, textvariable=self.play_text, style="Status.TLabel").grid(row=0, column=1, padx=10)
-        self.seek = ttk.Scale(pl, from_=0, to=1)
-        self.seek.grid(row=0, column=2, sticky="ew")
-        self.seek.bind("<Button-1>", self._seek_start)
-        self.seek.bind("<B1-Motion>", self._seek_move)
-        self.seek.bind("<ButtonRelease-1>", self._seek_end)
+        self.wave = WaveBar(pl, self._seek, self.dark)
+        self.wave.label = lambda part: fmt_time(part * self.player.duration)
+        self.wave.grid(row=1, column=0, columnspan=5, sticky="ew", pady=(8, 0))
         ttk.Button(pl, text="Stop", width=8, command=self.stop_listening).grid(row=0, column=4, padx=(10, 0))
         self.direct = tk.BooleanVar(value=bool(self.settings.get("direct")))
         ttk.Checkbutton(pl, text="Direct to DAC", variable=self.direct,
@@ -620,6 +620,8 @@ class App:
             if this == self.listen_id:
                 self.finding = False
                 self.player.play({**source, "direct": direct}, start)
+                # NPR's original can be a huge video: use the small preview for the picture
+                self._load_wave(url, (lambda: core.preview_source(url, it)) if direct else lambda: source)
                 if direct and not source.get("rate"):
                     self.log("NPR has no file of its own for this concert – playing the normal preview.")
 
@@ -630,7 +632,8 @@ class App:
                 self.teaser.set("No preview available – see the log below.")
 
         if not start:
-            self.seek.set(0)
+            self.wave.set(0)
+            self.wave.load(self.waves.get(url, []))
         self.player_box.grid()
         find = core.original_source if direct else core.preview_source
         self._in_background(lambda: find(url, it), ready, failed)
@@ -651,24 +654,39 @@ class App:
     def stop_listening(self):
         self.listen_id += 1
         self.listening, self.finding = None, False
+        self.wave_url = None
         self.player.stop()
         self.player_box.grid_remove()
 
-    # These return "break": Tk's own handling moves the slider by 1 per click, which is its whole length.
-    def _seek_start(self, e):
-        self.dragging = bool(self.player.duration) and not self.finding
-        return self._seek_move(e)
+    def _seek(self, part):
+        self.player.seek(part * self.player.duration)
 
-    def _seek_move(self, e):
-        if self.dragging:
-            self.seek.set(min(1, max(0, self.seek.get(e.x, e.y))))
-        return "break"
+    def _load_wave(self, url, find):
+        """Measure the loudness in the background; it appears from left to right."""
+        if url in self.waves or self.wave_url == url:
+            self.wave.load(self.waves.get(url, self.wave.levels))
+            return
+        self.wave_url = url
+        self.wave.load([])
 
-    def _seek_end(self, _e):
-        if self.dragging:
-            self.dragging = False
-            self.player.seek(self.seek.get() * self.player.duration)
-        return "break"
+        def stopped():
+            return self.closed or self.wave_url != url
+
+        def work():
+            source = find()
+            return measure(source, lambda levels: self.q.put(("call", lambda: show(levels))), stopped) \
+                if source.get("duration") else []
+
+        def show(levels):
+            if not stopped():
+                self.wave.load(levels)
+
+        def done(levels):
+            if not stopped():
+                self.wave_url = None
+                if len(levels) > 0.9 * COLUMNS:
+                    self.waves[url] = levels
+        self._in_background(work, done, lambda e: done([]))
 
     def _show_player(self):
         if not self.listening:
@@ -683,14 +701,15 @@ class App:
             self.stop_listening()
             return
         self.play_btn.configure(text="Resume" if p.state == "paused" else "Pause")
+        self.wave.enabled = bool(p.duration) and not self.finding
         if self.finding or p.state == "loading":
             self.play_text.set(f"{self.listen_name}  ·  loading …")
             return
-        pos = self.seek.get() * p.duration if self.dragging else p.position
+        pos = self.wave.position * p.duration if self.wave.dragging else p.position
         self.play_text.set(f"{self.listen_name}  ·  {fmt_time(pos)}" + (f" / {fmt_time(p.duration)}" if p.duration else "")
                            + (f"  ·  {p.output}" if p.output else ""))
-        if p.duration and not self.dragging:
-            self.seek.set(min(1, pos / p.duration))
+        if p.duration and not self.wave.dragging:
+            self.wave.set(pos / p.duration)
 
     # ------------------------------------------------------------------ link tab
     def _tab_changed(self, _e):

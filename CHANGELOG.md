@@ -3,6 +3,12 @@
 The section of a version becomes the "What's new" text of its GitHub release
 (see `tools/release_notes.py`). Add it before pushing the tag.
 
+## 2.3.0
+
+- **The player shows the waveform of the whole concert**, so you can see where songs start and end. Click anywhere to skip
+  there; pointing at it shows the time. Newer concerts take a few seconds. Concerts that NPR only has as a video, mostly from
+  before 2019, fill in from left to right within about a minute or two.
+
 ## 2.2.0
 
 - **Direct to DAC:** a new switch next to the player. It plays NPR's original file instead of a small preview, and sends it to
